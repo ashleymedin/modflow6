@@ -8,11 +8,10 @@ from os import PathLike, environ
 from pathlib import Path
 from pprint import pprint
 from tempfile import TemporaryDirectory
-from typing import Optional
 from warnings import warn
 
 import pytest
-from benchmark import run_benchmarks
+from benchmark import BENCHMARKS_FILE_NAME, benchmark
 from modflow_devtools.build import meson_build
 from modflow_devtools.download import (
     download_and_unzip,
@@ -57,16 +56,16 @@ LIB_EXT = ".dll" if SYSTEM == "Windows" else ".so" if SYSTEM == "Linux" else ".d
 
 # publications
 PUB_URLS = [
-    "https://pubs.usgs.gov/tm/06/a55/tm6a55.pdf",
-    "https://pubs.usgs.gov/tm/06/a56/tm6a56.pdf",
-    "https://pubs.usgs.gov/tm/06/a57/tm6a57.pdf",
-    "https://pubs.usgs.gov/tm/06/a61/tm6a61.pdf",
-    "https://pubs.usgs.gov/tm/06/a62/tm6a62.pdf",
+    "https://raw.githubusercontent.com/MODFLOW-ORG/modflow6-reference-documents/main/docs/tm6a55.pdf",
+    "https://raw.githubusercontent.com/MODFLOW-ORG/modflow6-reference-documents/main/docs/tm6a56.pdf",
+    "https://raw.githubusercontent.com/MODFLOW-ORG/modflow6-reference-documents/main/docs/tm6a57.pdf",
+    "https://raw.githubusercontent.com/MODFLOW-ORG/modflow6-reference-documents/main/docs/tm6a61.pdf",
+    "https://raw.githubusercontent.com/MODFLOW-ORG/modflow6-reference-documents/main/docs/tm6a62.pdf",
 ]
 
 
 @pytest.fixture
-def github_user() -> Optional[str]:
+def github_user() -> str | None:
     return environ.get("GITHUB_USER", None)
 
 
@@ -78,14 +77,13 @@ def build_benchmark_tex(
     """Build LaTeX files for MF6 performance benchmarks to go into the release notes."""
 
     # run benchmarks again if no benchmarks found on GitHub or overwrite requested
-    benchmarks_path = out_path / "run-time-comparison.md"
+    benchmarks_path = out_path / BENCHMARKS_FILE_NAME
     examples_path = EXAMPLES_REPO_PATH / "examples"
     if force or not benchmarks_path.is_file():
         fetch_examples_zip(examples_path, force=force, repo_owner=repo_owner)
-        run_benchmarks(
+        benchmark(
             build_path=PROJ_ROOT_PATH / "builddir",
-            current_bin_path=PROJ_ROOT_PATH / "bin",
-            previous_bin_path=PROJ_ROOT_PATH / "bin" / "rebuilt",
+            bin_path=PROJ_ROOT_PATH / "bin",
             examples_path=examples_path,
             out_path=out_path,
         )
@@ -104,6 +102,7 @@ def build_benchmark_tex(
 
     # clean up benchmark results
     benchmarks_path.unlink()
+    benchmarks_path.with_suffix(".json").unlink(missing_ok=True)
 
 
 def build_deprecations_tex(force: bool = False):
@@ -139,7 +138,7 @@ def build_notes_tex(force: bool = False, patch: bool = False):
 
     build_deprecations_tex(force=force)
 
-    toml_path = RELEASE_NOTES_PATH / "develop.toml"
+    schema_path = RELEASE_NOTES_PATH / "schema.toml"
     tex_path = RELEASE_NOTES_PATH / "develop.tex"
     if tex_path.is_file() and not force:
         print(f"{tex_path} already exists.")
@@ -148,8 +147,8 @@ def build_notes_tex(force: bool = False, patch: bool = False):
         with set_dir(RELEASE_NOTES_PATH):
             args = [
                 "mk_releasenotes.py",
-                "--toml",
-                toml_path,
+                "--schema",
+                schema_path,
                 "--tex",
                 tex_path,
             ]
@@ -508,7 +507,8 @@ only what it can't find. Use the --force (-f) flag to regenerate existing artifa
         default=False,
         action="store_true",
         help="Filter content from release notes for a patch release: "
-        "include only items in the 'fixes' section in release notes. "
+        "include only items in the 'fixes' and 'examples' sections in "
+        "release notes. "
         "Defaults to false.",
     )
     parser.add_argument(
