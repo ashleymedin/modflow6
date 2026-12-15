@@ -35,6 +35,7 @@ TEX_PATHS = {
     "develop": [
         MF6IO_PATH / "mf6io.tex",
         DOCS_PATH / "ReleaseNotes" / "ReleaseNotes.tex",
+        DOCS_PATH / "SuppTechInfo" / "mf6suptechinfo.tex",
     ],
     "release": [
         MF6IO_PATH / "mf6io.tex",
@@ -133,7 +134,7 @@ def build_deprecations_tex(force: bool = False):
     assert tex_path.is_file()
 
 
-def build_notes_tex(force: bool = False, patch: bool = False):
+def build_notes_tex(force: bool = False, patch: bool = False, developmode: bool = True):
     """Build LaTeX files for the release notes."""
 
     build_deprecations_tex(force=force)
@@ -154,6 +155,8 @@ def build_notes_tex(force: bool = False, patch: bool = False):
             ]
             if patch:
                 args.append("--patch")
+            if not developmode:
+                args.append("--releasemode")
             out, err, ret = run_py_script(*args, verbose=True)
             assert not ret, out + err
 
@@ -315,11 +318,14 @@ def build_pdfs(
                         "-interaction=nonstopmode",
                         "-halt-on-error",
                         tex_path.name,
+                        verbose=True,
                     )
                     buff = out + err
                     assert not ret, buff
                     if first:
-                        out, err, ret = run_cmd("bibtex", tex_path.stem + ".aux")
+                        out, err, ret = run_cmd(
+                            "bibtex", tex_path.stem + ".aux", verbose=True
+                        )
                         buff = out + err
                         assert not ret or "I found no" in buff, buff
                         first = False
@@ -430,7 +436,7 @@ def build_documentation(
             workspace_path=Path(temp),
             example_model_path=PROJ_ROOT_PATH / ".mf6minsim",
         )
-        build_notes_tex(force=force, patch=patch)
+        build_notes_tex(force=force, patch=patch, developmode=developmode)
 
         if developmode:
             tex_paths = TEX_PATHS["develop"]
@@ -448,11 +454,11 @@ def build_documentation(
 
     # make sure we have expected PDFs
     assert pdf_path.is_file()
+    assert (out_path / "mf6suptechinfo.pdf").is_file()
     if not developmode:
         assert (out_path / "ReleaseNotes.pdf").is_file()
         assert (out_path / "zonebudget.pdf").is_file()
         assert (out_path / "converter_mf5to6.pdf").is_file()
-        assert (out_path / "mf6suptechinfo.pdf").is_file()
         assert (out_path / "mf6examples.pdf").is_file()
 
 

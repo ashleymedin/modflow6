@@ -52,7 +52,7 @@ module ExgGwfgwfInputModule
   character(len=16), parameter :: &
     exg_gwfgwf_subpackages(*) = &
     [ &
-    '                ' &
+    'GWF-GNC         ' &
     ]
 
   type(InputParamDefinitionType), parameter :: &
@@ -466,7 +466,7 @@ module ExgGwfgwfInputModule
     '', & ! shape
     'activate interface model on exchange', & ! longname
     .false., & ! required
-    .false., & ! developmode
+    .true., & ! developmode
     .false., & ! multi-record
     .false., & ! preserve case
     .false., & ! layered

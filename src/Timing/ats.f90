@@ -5,15 +5,16 @@ module AdaptiveTimeStepModule
 
   use KindModule, only: DP, I4B, LGP
   use SimVariablesModule, only: iout, errmsg, warnmsg
-  use SimModule, only: store_error, count_errors, store_warning
-  use BlockParserModule, only: BlockParserType
-  use ConstantsModule, only: DZERO, DONE, LINELENGTH, DNODATA, TABLEFT, &
-                             TABCENTER
+  use SimModule, only: store_error, count_errors, store_warning, &
+                       store_error_filename
+  use ConstantsModule, only: DZERO, DONE, LINELENGTH, LENMEMPATH, DNODATA, &
+                             TABLEFT, TABCENTER, DSAME
 
   implicit none
   private
 
   public :: AtsType
+  public :: ats_period_ended
 
   type :: AtsType
     integer(I4B), pointer :: nper => null() !< set equal to nper
@@ -26,7 +27,8 @@ module AdaptiveTimeStepModule
     real(DP), dimension(:), pointer, contiguous :: dtmax => null() !< input array of maximum time step sizes
     real(DP), dimension(:), pointer, contiguous :: dtadj => null() !< input array of time step factors for shortening or increasing
     real(DP), dimension(:), pointer, contiguous :: dtfailadj => null() !< input array of time step factors for shortening due to nonconvergence
-    type(BlockParserType) :: parser !< block parser for reading input file
+    character(len=LENMEMPATH) :: input_mempath = '' !< input context mempath
+    character(len=LINELENGTH) :: input_fname = '' !< input file name
   contains
     procedure, public :: ats_init
     procedure, public :: isAdaptivePeriod
@@ -39,9 +41,8 @@ module AdaptiveTimeStepModule
     ! private
     procedure, private :: ats_allocate_scalars
     procedure, private :: ats_allocate_arrays
-    procedure, private :: ats_read_options
-    procedure, private :: ats_read_dimensions
-    procedure, private :: ats_read_timing
+    procedure, private :: ats_source_dimensions
+    procedure, private :: ats_source_perioddata
     procedure, private :: ats_process_input
     procedure, private :: ats_input_table
     procedure, private :: ats_check_timing
@@ -49,7 +50,7 @@ module AdaptiveTimeStepModule
 
 contains
 
-  !> @ brief Determine if period is adaptive
+  !> @brief Determine if period is adaptive
   !!
   !!  Check settings and determine if kper is an adaptive
   !!  stress period.
@@ -67,44 +68,45 @@ contains
     end if
   end function isAdaptivePeriod
 
-  !> @ brief Create ATS object
+  !> @brief Create ATS object
   !!
-  !!  Create a new ATS object, and read and check input.
+  !!  Create a new ATS object, and source and check input.
   !!
   !<
-  subroutine ats_init(this, inunit, nper_tdis)
+  subroutine ats_init(this, input_mempath, nper_tdis)
     ! -- modules
+    use MemoryManagerExtModule, only: mem_set_value
     ! -- dummy
     class(AtsType) :: this
-    integer(I4B), intent(in) :: inunit
+    character(len=*), intent(in) :: input_mempath
     integer(I4B), intent(in) :: nper_tdis
     ! -- local
+    logical(LGP) :: found_fname
     ! -- formats
     character(len=*), parameter :: fmtheader = &
         "(1X,/1X,'ATS -- ADAPTIVE TIME STEP PACKAGE,',   /                  &
-        &' VERSION 1 : 03/18/2021 - INPUT READ FROM UNIT ',I0)"
+        &' VERSION 1 : 03/18/2021 - INPUT READ FROM MEMPATH: ', A)"
     !
     ! -- Allocate the scalar variables
     call this%ats_allocate_scalars()
     !
+    ! -- set input context and file name
+    this%input_mempath = input_mempath
+    call mem_set_value(this%input_fname, 'INPUT_FNAME', this%input_mempath, &
+                       found_fname)
+    !
     ! -- Identify package
-    write (iout, fmtheader) inunit
-    !
-    ! -- Initialize block parser
-    call this%parser%initialize(inunit, iout)
-    !
-    ! -- Read options
-    call this%ats_read_options()
+    write (iout, fmtheader) trim(this%input_mempath)
     !
     ! -- store tdis nper in nper
     this%nper = nper_tdis
     !
-    ! -- Read dimensions and then allocate arrays
-    call this%ats_read_dimensions()
+    ! -- Source dimensions and then allocate arrays
+    call this%ats_source_dimensions()
     call this%ats_allocate_arrays()
     !
-    ! -- Read timing
-    call this%ats_read_timing()
+    ! -- Source timing
+    call this%ats_source_perioddata()
     !
     ! -- Echo input data to table
     call this%ats_input_table()
@@ -114,12 +116,9 @@ contains
     !
     ! -- Process input
     call this%ats_process_input()
-    !
-    ! -- Close the file
-    call this%parser%Clear()
   end subroutine ats_init
 
-  !> @ brief Allocate scalars
+  !> @brief Allocate scalars
   !!
   !! Allocate and initialize scalars for the ATS package.
   !!
@@ -140,7 +139,7 @@ contains
     this%dtstable = DNODATA
   end subroutine ats_allocate_scalars
 
-  !> @ brief Allocate arrays
+  !> @brief Allocate arrays
   !!
   !! Allocate and initialize arrays for the ATS package.
   !!
@@ -177,15 +176,25 @@ contains
     end do
   end subroutine ats_allocate_arrays
 
-  !> @ brief Deallocate variables
+  !> @brief Deallocate variables
   !!
   !! Deallocate all ATS variables.
   !!
   !<
   subroutine ats_da(this)
     use MemoryManagerModule, only: mem_deallocate
+    use MemoryManagerExtModule, only: memorystore_remove
+    use MemoryHelperModule, only: split_mem_path
+    use SimVariablesModule, only: idm_context
+    use ConstantsModule, only: LENCOMPONENTNAME
     ! -- dummy
     class(AtsType) :: this
+    ! -- local
+    character(len=LENCOMPONENTNAME) :: component, subcomponent
+    !
+    ! -- Deallocate input memory
+    call split_mem_path(this%input_mempath, component, subcomponent)
+    call memorystore_remove(component, subcomponent, idm_context)
     ! -- Scalars
     call mem_deallocate(this%nper)
     call mem_deallocate(this%maxats)
@@ -201,140 +210,92 @@ contains
     call mem_deallocate(this%dtfailadj)
   end subroutine ats_da
 
-  !> @ brief Read options
+  !> @brief Source dimensions
   !!
-  !! Read options from ATS input file.
+  !! Source dimensions from the ATS input context.
   !!
   !<
-  subroutine ats_read_options(this)
+  subroutine ats_source_dimensions(this)
+    ! -- modules
+    use MemoryManagerExtModule, only: mem_set_value
+    use UtlAtsInputModule, only: UtlAtsParamFoundType
     ! -- dummy
     class(AtsType) :: this
     ! -- local
-    character(len=LINELENGTH) :: keyword
-    integer(I4B) :: ierr
-    logical :: isfound, endOfBlock
-    ! -- formats
-    !
-    ! -- get options block
-    call this%parser%GetBlock('OPTIONS', isfound, ierr, &
-                              supportOpenClose=.true., blockRequired=.false.)
-    !
-    ! -- parse options block if detected
-    if (isfound) then
-      write (iout, '(1x,a)') 'PROCESSING ATS OPTIONS'
-      do
-        call this%parser%GetNextLine(endOfBlock)
-        if (endOfBlock) exit
-        call this%parser%GetStringCaps(keyword)
-        select case (keyword)
-        case default
-          write (errmsg, '(a,a)') 'Unknown ATS option: ', &
-            trim(keyword)
-          call store_error(errmsg)
-          call this%parser%StoreErrorUnit()
-        end select
-      end do
-      write (iout, '(1x,a)') 'END OF ATS OPTIONS'
-    end if
-  end subroutine ats_read_options
-
-  !> @ brief Read dimensions
-  !!
-  !! Read dimensions from ATS input file.
-  !!
-  !<
-  subroutine ats_read_dimensions(this)
-    ! -- dummy
-    class(AtsType) :: this
-    ! -- local
-    character(len=LINELENGTH) :: keyword
-    integer(I4B) :: ierr
-    logical :: isfound, endOfBlock
+    type(UtlAtsParamFoundType) :: found
     ! -- formats
     character(len=*), parameter :: fmtmaxats = &
       &"(1X,I0,' ADAPTIVE TIME STEP RECORDS(S) WILL FOLLOW IN PERIODDATA')"
     !
-    ! -- get DIMENSIONS block
-    call this%parser%GetBlock('DIMENSIONS', isfound, ierr, &
-                              supportOpenClose=.true.)
+    ! -- update defaults from input context
+    call mem_set_value(this%maxats, 'MAXATS', this%input_mempath, found%maxats)
     !
-    ! -- parse block if detected
-    if (isfound) then
-      write (iout, '(1x,a)') 'PROCESSING ATS DIMENSIONS'
-      do
-        call this%parser%GetNextLine(endOfBlock)
-        if (endOfBlock) exit
-        call this%parser%GetStringCaps(keyword)
-        select case (keyword)
-        case ('MAXATS')
-          this%maxats = this%parser%GetInteger()
-          write (iout, fmtmaxats) this%maxats
-        case default
-          write (errmsg, '(a,a)') 'Unknown ATS dimension: ', &
-            trim(keyword)
-          call store_error(errmsg)
-          call this%parser%StoreErrorUnit()
-        end select
-      end do
-      write (iout, '(1x,a)') 'END OF ATS DIMENSIONS'
-    else
-      write (errmsg, '(a)') 'Required DIMENSIONS block not found.'
-      call store_error(errmsg)
-      call this%parser%StoreErrorUnit()
-    end if
-  end subroutine ats_read_dimensions
+    ! -- log values to list file
+    write (iout, '(1x,a)') 'PROCESSING ATS DIMENSIONS'
+    write (iout, fmtmaxats) this%maxats
+    write (iout, '(1x,a)') 'END OF ATS DIMENSIONS'
+  end subroutine ats_source_dimensions
 
-  !> @ brief Read timing
+  !> @brief Source period data
   !!
-  !! Read timing information from ATS input file.
+  !! Source the PERIODDATA block from the ATS input context.
   !!
   !<
-  subroutine ats_read_timing(this)
+  subroutine ats_source_perioddata(this)
     ! -- modules
+    use MemoryManagerModule, only: mem_setptr
+    use MemoryManagerExtModule, only: memorystore_release
     ! -- dummy
     class(AtsType) :: this
     ! -- local
-    integer(I4B) :: ierr
+    integer(I4B), pointer :: nbound
+    integer(I4B), dimension(:), pointer, contiguous :: iperats
+    real(DP), dimension(:), pointer, contiguous :: dt0, dtmin, dtmax, &
+                                                   dtadj, dtfailadj
     integer(I4B) :: n
-    logical :: isfound, endOfBlock
-    ! -- formats
     !
-    ! -- get PERIODDATA block
-    call this%parser%GetBlock('PERIODDATA', isfound, ierr, &
-                              supportOpenClose=.true.)
+    write (iout, '(1x,a)') 'READING ATS PERIODDATA'
     !
-    ! -- parse block if detected
-    if (isfound) then
-      write (iout, '(1x,a)') 'READING ATS PERIODDATA'
-      do n = 1, this%maxats
-        call this%parser%GetNextLine(endOfBlock)
-        if (endOfBlock) exit
-        !
-        ! -- fill the ats data arrays
-        this%iperats(n) = this%parser%GetInteger()
-        this%dt0(n) = this%parser%GetDouble()
-        this%dtmin(n) = this%parser%GetDouble()
-        this%dtmax(n) = this%parser%GetDouble()
-        this%dtadj(n) = this%parser%GetDouble()
-        this%dtfailadj(n) = this%parser%GetDouble()
-      end do
-      !
-      ! -- Close the block
-      call this%parser%terminateblock()
-      !
-      ! -- Check for errors
-      if (count_errors() > 0) then
-        call this%parser%StoreErrorUnit()
-      end if
-      write (iout, '(1x,a)') 'END READING ATS PERIODDATA'
-    else
-      write (errmsg, '(a)') 'Required PERIODDATA block not found.'
+    ! -- set input context pointers
+    call mem_setptr(nbound, 'NBOUND', this%input_mempath)
+    call mem_setptr(iperats, 'IPERATS', this%input_mempath)
+    call mem_setptr(dt0, 'DT0', this%input_mempath)
+    call mem_setptr(dtmin, 'DTMIN', this%input_mempath)
+    call mem_setptr(dtmax, 'DTMAX', this%input_mempath)
+    call mem_setptr(dtadj, 'DTADJ', this%input_mempath)
+    call mem_setptr(dtfailadj, 'DTFAILADJ', this%input_mempath)
+    !
+    ! -- check row count; the loader rejects more rows than MAXATS
+    if (nbound < this%maxats) then
+      write (errmsg, '(a,i0,a,i0,a)') &
+        'PERIODDATA block has ', nbound, ' rows, but MAXATS is ', &
+        this%maxats, '.'
       call store_error(errmsg)
-      call this%parser%StoreErrorUnit()
+      call store_error_filename(this%input_fname)
     end if
-  end subroutine ats_read_timing
+    !
+    ! -- fill the ats data arrays
+    do n = 1, this%maxats
+      this%iperats(n) = iperats(n)
+      this%dt0(n) = dt0(n)
+      this%dtmin(n) = dtmin(n)
+      this%dtmax(n) = dtmax(n)
+      this%dtadj(n) = dtadj(n)
+      this%dtfailadj(n) = dtfailadj(n)
+    end do
+    !
+    ! -- release the input, which has been copied
+    call memorystore_release('IPERATS', this%input_mempath)
+    call memorystore_release('DT0', this%input_mempath)
+    call memorystore_release('DTMIN', this%input_mempath)
+    call memorystore_release('DTMAX', this%input_mempath)
+    call memorystore_release('DTADJ', this%input_mempath)
+    call memorystore_release('DTFAILADJ', this%input_mempath)
+    !
+    write (iout, '(1x,a)') 'END READING ATS PERIODDATA'
+  end subroutine ats_source_perioddata
 
-  !> @ brief Process input
+  !> @brief Process input
   !!
   !! Process ATS input by filling the kperats array.
   !!
@@ -355,7 +316,7 @@ contains
     end do
   end subroutine ats_process_input
 
-  !> @ brief Write input table
+  !> @brief Write input table
   !!
   !! Write a table showing the ATS input read from the perioddata block.
   !!
@@ -406,7 +367,7 @@ contains
     nullify (inputtab)
   end subroutine ats_input_table
 
-  !> @ brief Check timing
+  !> @brief Check timing
   !!
   !! Perform a check on the input data to make sure values are within
   !! required ranges.
@@ -486,12 +447,12 @@ contains
     !
     ! -- Check for errors
     if (count_errors() > 0) then
-      call this%parser%StoreErrorUnit()
+      call store_error_filename(this%input_fname)
     end if
     write (iout, '(1x,a)') 'DONE PROCESSING ATS INPUT'
   end subroutine ats_check_timing
 
-  !> @ brief Write period message
+  !> @brief Write period message
   !!
   !! Write message to mfsim.lst file with information on ATS settings
   !! for this period.
@@ -516,7 +477,7 @@ contains
       this%dtadj(n), this%dtfailadj(n)
   end subroutine ats_period_message
 
-  !> @ brief Allow and external caller to submit preferred time step
+  !> @brief Allow and external caller to submit preferred time step
   !!
   !!  Submit a preferred time step length.  Alternatively, if idir is
   !!  is passed, then either increase or decrease the submitted time
@@ -570,7 +531,7 @@ contains
     end if
   end subroutine ats_submit_delt
 
-  !> @ brief Set time step
+  !> @brief Set time step
   !!
   !! Set the time step length (delt) for this time step using the ATS
   !! controls.
@@ -636,7 +597,7 @@ contains
     write (iout, fmtdt) delt, kstp, kper
   end subroutine ats_set_delt
 
-  !> @ brief Reset time step because failure has occurred
+  !> @brief Reset time step because failure has occurred
   !!
   !!  Reset the time step using dtfailadj because the time step
   !!  did not converge.
@@ -678,7 +639,19 @@ contains
     end if
   end subroutine ats_reset_delt
 
-  !> @ brief Set end of period indicator
+  !> @brief Determine if the period has ended
+  !!
+  !! The period ends when the period time is within roundoff of the period
+  !! length.
+  !<
+  pure function ats_period_ended(pertim, perlen) result(ended)
+    real(DP), intent(in) :: pertim !< period time at the end of the step
+    real(DP), intent(in) :: perlen !< length of the period
+    logical(LGP) :: ended
+    ended = perlen - pertim < DSAME * max(DONE, abs(perlen))
+  end function ats_period_ended
+
+  !> @brief Set end of period indicator
   !!
   !! Determine if it is the end of the stress period and set the endofperiod
   !! logical variable if so.
@@ -691,12 +664,9 @@ contains
     real(DP), intent(inout) :: pertim
     real(DP), intent(in) :: perlencurrent
     logical(LGP), intent(inout) :: endofperiod
-    ! -- local
-    integer(I4B) :: n
     !
     ! -- End of stress period and/or simulation?
-    n = this%kperats(kper)
-    if (abs(pertim - perlencurrent) < this%dtmin(n)) then
+    if (ats_period_ended(pertim, perlencurrent)) then
       endofperiod = .true.
     end if
   end subroutine ats_set_endofperiod

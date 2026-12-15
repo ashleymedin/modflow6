@@ -104,6 +104,7 @@ distrib_training/HeadViewer*
 
 Thumbs.db
 
+*.bbl
 *.blg
 
 
@@ -171,3 +172,8 @@ doc/ReleaseNotes/develop.tex
 agent
 # test-drive repo for pixi gcc-extended-build environment
 .test-drive/
+
+# meson subprojects downloaded from wrap files
+subprojects/*/
+subprojects/packagecache/
+subprojects/.wraplock

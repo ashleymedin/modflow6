@@ -23,11 +23,13 @@ module LoadContextModule
   private
   public :: LoadContextType
   public :: ReadStateVarType
+  public :: RS_UNSET, RS_NONE, RS_VALUES, RS_SERIES, RS_NETCDF
   public :: rsv_name
   public :: tslink_id
   public :: is_keystring_period
   public :: is_feature_keystring
   public :: is_advanced
+  public :: check_developmode_param
 
   enum, bind(C)
     enumerator :: LOAD_UNDEF = 0 !< undefined load type
@@ -35,6 +37,18 @@ module LoadContextModule
     enumerator :: LAYERARRAY = 2 !< readasarrays load
     enumerator :: GRIDARRAY = 3 !< readarraygrid load
     enumerator :: KEYSTRING = 4 !< keystring period block load
+  end enum
+
+  !> @brief Read state of a period array (e.g. INRECHARGE)
+  !!
+  !! Set for each period block load.
+  !<
+  enum, bind(C)
+    enumerator :: RS_UNSET = -1 !< not in use
+    enumerator :: RS_NONE = 0 !< not given in the most recent period block
+    enumerator :: RS_VALUES = 1 !< values given in the most recent period block
+    enumerator :: RS_SERIES = 2 !< time-array series given in the most recent period block
+    enumerator :: RS_NETCDF = 3 !< values read from NetCDF in the most recent period block
   end enum
 
   !> @brief Pointer type for read state variable
@@ -197,6 +211,9 @@ contains
           this%mf6_input%subcomponent_type /= 'STO') then
         this%set_mshape = .true.
       end if
+    case ('EXCHANGE')
+      ! exchange subpackage (e.g. GNC, MVR); no model shape
+      this%set_scalars = .true.
     case default
       errmsg = 'LoadContext unrecognized load_scope for mempath: '// &
                trim(this%mf6_input%mempath)
@@ -281,18 +298,18 @@ contains
     use MemoryManagerModule, only: mem_setptr
     class(LoadContextType) :: this
 
-    if (this%set_scalars) then
+    ! NBOUND is the number of rows read for any list input. A package
+    ! has one NBOUND, set by the last list block read.
+    call setptr(this%nbound, 'NBOUND', this%mf6_input%mempath)
+    this%nbound = 0
 
-      call setptr(this%nbound, 'NBOUND', this%mf6_input%mempath)
+    if (this%set_scalars) then
       call setval(this%naux, 'NAUX', this%mf6_input%mempath)
       call setval(this%ncpl, 'NCPL', this%mf6_input%mempath)
       call setval(this%nodes, 'NODES', this%mf6_input%mempath)
       call setval(this%boundnames, 'BOUNDNAMES', this%mf6_input%mempath)
       call setval(this%iprpak, 'IPRPAK', this%mf6_input%mempath)
       call setval(this%maxbound, this%named_bound, this%mf6_input%mempath)
-
-      ! reset nbound
-      this%nbound = 0
     end if
 
     if (this%set_mshape .and. &
@@ -895,13 +912,8 @@ contains
 
   !> @brief allocate a read state variable
   !!
-  !! Create and set a read state variable, e.g. 'INRECHARGE',
-  !! which are updated per iper load as follows:
-  !! -1: unset, not in use
-  !!  0: not read in most recent period block
-  !!  1: numeric input read in most recent period block
-  !!  2: time series input read in most recent period block
-  !!
+  !! Create a read state variable, e.g. 'INRECHARGE', set to RS_UNSET.
+  !! Loaders update it for each period block (see RS_*).
   !<
   function rsv_alloc(this, mf6varname) result(varname)
     use ConstantsModule, only: LENVARNAME
@@ -912,7 +924,7 @@ contains
     integer(I4B), pointer :: intvar
     varname = rsv_name(mf6varname)
     call mem_allocate(intvar, varname, this%mf6_input%mempath)
-    intvar = -1
+    intvar = RS_UNSET
   end function rsv_alloc
 
   !> @brief destroy input context object
@@ -1177,31 +1189,46 @@ contains
   end subroutine keystring_item_names
 
   !> @brief Check whether any in-scope parameter is a development-mode feature.
+  !!
+  !! Check the first nparam parameters if given, otherwise all of them.
   !<
-  subroutine check_developmode(this, input_name)
-    use FeatureFlagsModule, only: developmode
-    use SimVariablesModule, only: iout
+  subroutine check_developmode(this, input_name, nparam)
     use DefinitionSelectModule, only: get_param_definition_type
     class(LoadContextType) :: this
     character(len=*), intent(in) :: input_name
+    integer(I4B), intent(in), optional :: nparam
     type(InputParamDefinitionType), pointer :: idt
-    character(len=LINELENGTH) :: dev_msg
-    integer(I4B) :: n
+    integer(I4B) :: n, np
 
-    do n = 1, size(this%params)
+    np = size(this%params)
+    if (present(nparam)) np = nparam
+    do n = 1, np
       idt => get_param_definition_type(this%mf6_input%param_dfns, &
                                        this%mf6_input%component_type, &
                                        this%mf6_input%subcomponent_type, &
                                        this%blockname, this%params(n), '')
-      if (idt%developmode) then
-        dev_msg = 'Input tag "'//trim(idt%tagname)// &
-          &'" read from file "'//trim(input_name)// &
-          &'" is still under development. Install the &
-          &nightly build or compile from source with IDEVELOPMODE = 1.'
-        call developmode(dev_msg, iout)
-      end if
+      call check_developmode_param(idt, input_name)
     end do
   end subroutine check_developmode
+
+  !> @brief Terminate in release mode if a parameter is a development-mode
+  !! feature.
+  !<
+  subroutine check_developmode_param(idt, input_name)
+    use FeatureFlagsModule, only: developmode
+    use SimVariablesModule, only: iout
+    type(InputParamDefinitionType), pointer, intent(in) :: idt
+    character(len=*), intent(in) :: input_name
+    character(len=LINELENGTH) :: dev_msg
+
+    if (idt%developmode) then
+      dev_msg = 'Input tag "'//trim(idt%tagname)// &
+        &'" read from file "'//trim(input_name)// &
+        &'" is still under development. Install the &
+        &nightly build or compile from source with IDEVELOPMODE = 1.'
+      call developmode(dev_msg, iout)
+    end if
+  end subroutine check_developmode_param
 
   !> @brief create read state variable name
   !<
@@ -1219,11 +1246,11 @@ contains
     end if
   end function rsv_name
 
-  !> @brief time series link identifier for a static block
+  !> @brief time series link identifier for a block
   !!
-  !! Return the identifier used to name a static block's time series link
-  !! variables (TSLINK_<id>, TSLINKVARS_<id>), or an empty string if the
-  !! block has none.
+  !! Return the identifier used to name a block's time series link variables
+  !! (TSLINK_<id>, TSLINKVARS_<id>, TSLINKNAME_<id>), or an empty string if
+  !! the block has none.
   !<
   function tslink_id(blockname) result(id)
     character(len=*), intent(in) :: blockname
@@ -1233,6 +1260,8 @@ contains
       id = 'PD'
     case ('OUTLETS')
       id = 'OL'
+    case ('PERIOD')
+      id = 'PR'
     case default
       id = ''
     end select

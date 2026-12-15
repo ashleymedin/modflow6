@@ -634,7 +634,7 @@ module GwfLakInputModule
     '', & ! shape
     'force the legacy solution for every lake', & ! longname
     .false., & ! required
-    .false., & ! developmode
+    .true., & ! developmode
     .false., & ! multi-record
     .false., & ! preserve case
     .false., & ! layered
@@ -653,7 +653,7 @@ module GwfLakInputModule
     '', & ! shape
     'force the legacy solution for one lake', & ! longname
     .false., & ! required
-    .false., & ! developmode
+    .true., & ! developmode
     .false., & ! multi-record
     .false., & ! preserve case
     .false., & ! layered
@@ -672,7 +672,7 @@ module GwfLakInputModule
     '', & ! shape
     'use the groundwater head to calculate horizontal conductance', & ! longname
     .false., & ! required
-    .false., & ! developmode
+    .true., & ! developmode
     .false., & ! multi-record
     .false., & ! preserve case
     .false., & ! layered
@@ -691,7 +691,7 @@ module GwfLakInputModule
     '', & ! shape
     'maximum outlet depth', & ! longname
     .false., & ! required
-    .false., & ! developmode
+    .true., & ! developmode
     .false., & ! multi-record
     .false., & ! preserve case
     .false., & ! layered
@@ -824,7 +824,7 @@ module GwfLakInputModule
     '', & ! shape
     'disable final convergence check for lake stages', & ! longname
     .false., & ! required
-    .false., & ! developmode
+    .true., & ! developmode
     .false., & ! multi-record
     .false., & ! preserve case
     .false., & ! layered
@@ -1825,7 +1825,7 @@ module GwfLakInputModule
     'CONNLEN CONNWIDTH', & ! type
     'SUM(NLAKECONN)', & ! shape
     '', & ! longname
-    .true., & ! required
+    .false., & ! required
     .false., & ! developmode
     .false., & ! multi-record
     .false., & ! preserve case
@@ -1945,7 +1945,7 @@ module GwfLakInputModule
     ), &
     InputBlockDefinitionType( &
     'CONNECTIONDATA', & ! blockname
-    .true., & ! required
+    .false., & ! required
     .true., & ! aggregate
     .false. & ! block_variable
     ), &

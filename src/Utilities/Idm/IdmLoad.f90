@@ -108,7 +108,7 @@ contains
   !<
   recursive subroutine input_load(component_type, subcomponent_type, modelname, &
                                   pkgname, pkgtype, filename, modelfname, &
-                                  nc_vars, iout)
+                                  parent_scope, nc_vars, iout, subpkg)
     use ModelPackageInputsModule, only: ModelPackageInputsType
     use NCFileVarsModule, only: NCFileVarsType
     use SourceLoadModule, only: create_input_loader
@@ -119,8 +119,10 @@ contains
     character(len=*), intent(in) :: filename
     character(len=*), intent(in) :: modelname
     character(len=*), intent(in) :: modelfname
-    type(NCFileVarsType), pointer, intent(in) :: nc_vars
+    character(len=*), intent(in) :: parent_scope !< load_scope of this package, e.g. MODEL or EXCHANGE
+    type(NCFileVarsType), pointer, optional, intent(in) :: nc_vars !< model netcdf input, absent if not supported
     integer(I4B), intent(in) :: iout
+    logical(LGP), optional, intent(in) :: subpkg !< pkgname is a subpackage name
     class(StaticPkgLoadBaseType), pointer :: static_loader
     class(DynamicPkgLoadBaseType), pointer :: dynamic_loader
     class(ModelDynamicPkgsType), pointer :: dynamic_model
@@ -129,20 +131,34 @@ contains
     ! create model package loader
     static_loader => &
       create_input_loader(component_type, subcomponent_type, modelname, pkgname, &
-                          pkgtype, 'MODEL', filename, modelfname, nc_vars)
+                          pkgtype, parent_scope, filename, modelfname, nc_vars, &
+                          subpkg)
 
     ! load static input and set dynamic loader
     dynamic_loader => static_loader%load(iout)
 
-    ! set pointer to model dynamic packages list
-    dynamic_model => &
-      dynamic_models(static_loader%mf6_input%component_type, modelname, &
-                     static_loader%component_input_name, nc_vars%nc_fname, &
-                     nc_vars%ncid, iout)
+    ! exchange subpackages are not models; period input is not supported.
+    ! Exchange subpackages with period input (e.g. MVR) need their dynamic
+    ! loaders kept apart from the model list.
+    if (parent_scope == 'EXCHANGE' .and. associated(dynamic_loader)) then
+      write (errmsg, '(a)') 'Exchange subpackage "'// &
+        trim(static_loader%mf6_input%subcomponent_name)// &
+        '" period input is not supported.'
+      call store_error(errmsg)
+      call store_error_filename(filename)
+    end if
 
-    if (associated(dynamic_loader)) then
-      ! add dynamic pkg loader to list
-      call dynamic_model%add(dynamic_loader)
+    if (parent_scope == 'MODEL') then
+      ! set pointer to model dynamic packages list
+      dynamic_model => &
+        dynamic_models(static_loader%mf6_input%component_type, modelname, &
+                       static_loader%component_input_name, nc_vars%nc_fname, &
+                       nc_vars%ncid, iout)
+
+      if (associated(dynamic_loader)) then
+        ! add dynamic pkg loader to list
+        call dynamic_model%add(dynamic_loader)
+      end if
     end if
 
     ! create subpackage list
@@ -157,7 +173,7 @@ contains
                       static_loader%subpkg_list%subcomponent_names(n), &
                       static_loader%subpkg_list%pkgtypes(n), &
                       static_loader%subpkg_list%filenames(n), &
-                      modelfname, nc_vars, iout)
+                      modelfname, parent_scope, nc_vars, iout, subpkg=.true.)
     end do
 
     ! cleanup
@@ -195,7 +211,7 @@ contains
                           model_pkg_inputs%pkglist(itype)%pkgnames(ipkg), &
                           model_pkg_inputs%pkglist(itype)%pkgtype, &
                           model_pkg_inputs%pkglist(itype)%filenames(ipkg), &
-                          model_pkg_inputs%modelfname, nc_vars, iout)
+                          model_pkg_inputs%modelfname, 'MODEL', nc_vars, iout)
         else
           ! open input file for package parser
           model_pkg_inputs%pkglist(itype)%inunits(ipkg) = &
@@ -317,7 +333,7 @@ contains
     character(len=LENCOMPONENTNAME) :: sc_type, sc_name, mtype
     class(StaticPkgLoadBaseType), pointer :: static_loader
     class(DynamicPkgLoadBaseType), pointer :: dynamic_loader
-    integer(I4B) :: n, m1_idx, m2_idx, irem, isize
+    integer(I4B) :: n, m, m1_idx, m2_idx, irem, isize
 
     ! get model mask
     ds => get_dsim()
@@ -416,6 +432,21 @@ contains
           call store_error(errmsg)
           call store_error_filename(efname)
         else
+          ! create subpackage list
+          call static_loader%create_subpkg_list()
+
+          ! load idm integrated subpackages (e.g. GNC, MVR), which do
+          ! not support netcdf input
+          do m = 1, static_loader%subpkg_list%pnum
+            call input_load(static_loader%subpkg_list%component_types(m), &
+                            static_loader%subpkg_list%subcomponent_types(m), &
+                            static_loader%mf6_input%component_name, &
+                            static_loader%subpkg_list%subcomponent_names(m), &
+                            static_loader%subpkg_list%pkgtypes(m), &
+                            static_loader%subpkg_list%filenames(m), &
+                            efname, 'EXCHANGE', iout=iout, subpkg=.true.)
+          end do
+
           call static_loader%destroy()
           deallocate (static_loader)
         end if
@@ -454,9 +485,34 @@ contains
   !> @brief MODFLOW 6 tdis input load routine
   !<
   subroutine simtdis_load()
-    use SourceLoadModule, only: load_simtdis
-    ! load sim tdis file
-    call load_simtdis()
+    use SimVariablesModule, only: simfile, iout, idm_context
+    use MemoryHelperModule, only: create_mem_path
+    use MemoryManagerModule, only: mem_setptr
+    use SourceCommonModule, only: package_source_type
+    character(len=LENMEMPATH) :: input_mempath
+    character(len=:), pointer :: tdis6
+    logical(LGP) :: lexist
+
+    ! set pointer to the TDIS6 file name in the simulation name file input
+    input_mempath = create_mem_path('SIM', 'NAM', idm_context)
+    call mem_setptr(tdis6, 'TDIS6', input_mempath)
+
+    if (tdis6 == '') return
+    if (package_source_type(tdis6) /= 'MF6FILE') return
+
+    inquire (file=trim(adjustl(tdis6)), exist=lexist)
+    if (.not. lexist) then
+      write (errmsg, '(a)') &
+        'Simulation TIMING input file "'//trim(tdis6)//'" does not exist.'
+      call store_error(errmsg)
+      call store_error_filename(simfile)
+      return
+    end if
+
+    ! load tdis and its subpackages (e.g. ATS), which do not support
+    ! netcdf input
+    call input_load('SIM', 'TDIS', 'SIM', 'TDIS', 'TDIS6', tdis6, simfile, &
+                    'SIM', iout=iout)
   end subroutine simtdis_load
 
   !> @brief retrieve list of model dynamic loaders

@@ -9,6 +9,7 @@ module MethodCellPollockModule
   use CellRectModule, only: CellRectType, create_cell_rect
   use SubcellRectModule, only: SubcellRectType, create_subcell_rect
   use ParticleModule, only: ParticleType
+  use GeomUtilModule, only: FrameType
   implicit none
 
   private
@@ -45,6 +46,9 @@ contains
 
     ! Create subcell method this method can delegate to
     call create_method_subcell_pollock(method%method_subcell_plck)
+    ! The lone subcell is the cell, so the cell exit check covers it.
+    ! Skip the subcell check to halve cycle detection cost per crossing.
+    method%method_subcell_plck%checks_exits = .false.
   end subroutine create_method_cell_pollock
 
   !> @brief Destroy the tracking method
@@ -130,12 +134,6 @@ contains
     class(MethodCellPollockType), intent(inout) :: this
     type(ParticleType), pointer, intent(inout) :: particle
     real(DP), intent(in) :: tmax
-    ! local
-    real(DP) :: xOrigin
-    real(DP) :: yOrigin
-    real(DP) :: zOrigin
-    real(DP) :: sinrot
-    real(DP) :: cosrot
 
     select type (cell => this%cell)
     type is (CellRectType)
@@ -145,17 +143,11 @@ contains
       ! Transform model coordinates to local cell coordinates
       ! (translated/rotated but not scaled relative to model),
       ! track the particle over the cell, then transform back.
-      xOrigin = cell%xOrigin
-      yOrigin = cell%yOrigin
-      zOrigin = cell%zOrigin
-      sinrot = cell%sinrot
-      cosrot = cell%cosrot
-      call particle%transform(xOrigin, yOrigin, zOrigin, &
-                              sinrot, cosrot)
+      call particle%enter_frame( &
+        FrameType(cell%xOrigin, cell%yOrigin, cell%zOrigin, &
+                  cell%sinrot, cell%cosrot))
       call this%track(particle, 2, tmax)
-      call particle%transform(xOrigin, yOrigin, zOrigin, &
-                              sinrot, cosrot, invert=.true.)
-      call particle%reset_transform()
+      call particle%leave_frame()
     end select
   end subroutine apply_mcp
 

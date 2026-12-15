@@ -516,6 +516,10 @@ contains
     if (this%innpf > 0) then
       if (inwt /= 0) then
         call this%npf%npf_fn(kiter, matrix_sln, this%idxglo, this%rhs, this%x)
+        if (this%inbuy > 0) then
+          call this%buy%buy_fn(kiter, matrix_sln, this%idxglo, this%rhs, &
+                               this%x)
+        end if
       end if
     end if
     !
@@ -667,8 +671,8 @@ contains
       do n = 1, this%dis%nodes
         if (this%npf%ibound(n) < 1) cycle
         !
-        ! -- get the maximum volume of the cell (head at top of cell)
-        v = this%dis%get_cell_volume(n, this%dis%top(n))
+        ! -- get the volume of the cell
+        v = this%dis%get_cell_volume(n)
         !
         ! -- set the residual
         resid = vec_residual%get_value_local(n + ioffset)
@@ -996,7 +1000,7 @@ contains
     end do
     !
     ! -- save head and print head
-    call this%oc%oc_ot(ipflag)
+    call this%oc%oc_ot(ipflag, this%icnvg)
   end subroutine gwf_ot_dv
 
   !> @brief Groundwater Flow Model output budget summary
@@ -1475,6 +1479,7 @@ contains
     integer(I4B) :: indis = 0 ! DIS enabled flag
     character(len=LENMEMPATH) :: mempathbuy = ''
     character(len=LENMEMPATH) :: mempathcsub = ''
+    character(len=LENMEMPATH) :: mempathgnc = ''
     character(len=LENMEMPATH) :: mempathhfb = ''
     character(len=LENMEMPATH) :: mempathic = ''
     character(len=LENMEMPATH) :: mempathnpf = ''
@@ -1520,7 +1525,8 @@ contains
         this%invsc = 1
         mempathvsc = mempath
       case ('GNC6')
-        this%ingnc = inunit
+        this%ingnc = 1
+        mempathgnc = mempath
       case ('HFB6')
         this%inhfb = 1
         mempathhfb = mempath
@@ -1555,7 +1561,7 @@ contains
     call xt3d_cr(this%xt3d, this%name, this%innpf, this%iout)
     call buy_cr(this%buy, this%name, mempathbuy, this%inbuy, this%iout)
     call vsc_cr(this%vsc, this%name, mempathvsc, this%invsc, this%iout)
-    call gnc_cr(this%gnc, this%name, this%ingnc, this%iout)
+    call gnc_cr(this%gnc, this%name, mempathgnc, this%ingnc, this%iout)
     call hfb_cr(this%hfb, this%name, mempathhfb, this%inhfb, this%iout)
     call sto_cr(this%sto, this%name, mempathsto, this%insto, this%iout)
     call csub_cr(this%csub, this%name, mempathcsub, this%insto, &

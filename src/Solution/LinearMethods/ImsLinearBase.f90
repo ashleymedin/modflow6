@@ -13,15 +13,30 @@ MODULE IMSLinearBaseModule
   use BlockParserModule, only: BlockParserType
   use IMSReorderingModule, only: ims_odrv
   use ConvergenceSummaryModule
-  use ImsLinearSettingsModule, only: IPC_ILU0, IPC_MILU0, IPC_ILUT, IPC_MILUT
+  use ImsLinearSettingsModule, only: IPC_ILU0, IPC_MILU0, IPC_ILUT, IPC_MILUT, &
+                                     SCALING_NONE, SCALING_DIAGONAL, &
+                                     SCALING_L2NORM, ORDER_NONE, ORDER_RCM, &
+                                     ORDER_MD, CNVG_DEFAULT, CNVG_STRICT, &
+                                     CNVG_L2NORM_RCLOSE, CNVG_RELATIVE_RCLOSE, &
+                                     CNVG_L2NORM_RELATIVE_RCLOSE, uses_l2_norm, &
+                                     INNER_FORCE_OUTER, INNER_NOT_CONVERGED, &
+                                     INNER_CONVERGED
 
   IMPLICIT NONE
+
+  !> @brief ILU pivot flags used by the preconditioner factorization
+  !<
+  enum, bind(C)
+    enumerator :: PCFLAG_OK = 0 !< no bad pivot
+    enumerator :: PCFLAG_BADPIVOT = 1 !< bad pivot found, retry with a larger shift
+    enumerator :: PCFLAG_REPLACE = 2 !< replace bad pivots with a small value
+  end enum
 
   type(BlockParserType), private :: parser
 
 contains
 
-  !> @ brief Preconditioned Conjugate Gradient linear accelerator
+  !> @brief Preconditioned Conjugate Gradient linear accelerator
   !!
   !!  Apply the Preconditioned Conjugate Gradient linear accelerator to
   !!  the current coefficient matrix, right-hand side, using the current
@@ -30,7 +45,7 @@ contains
   !<
   SUBROUTINE ims_base_cg(ICNVG, ITMAX, INNERIT, &
                          NEQ, NJA, NIAPC, NJAPC, &
-                         IPC, ICNVGOPT, NORTH, &
+                         IPC, ICNVGOPT, NORTH, ISCL, RSCALE, HSCALE, &
                          DVCLOSE, RCLOSE, L2NORM0, EPFACT, &
                          IA0, JA0, A0, IAPC, JAPC, APC, &
                          X, B, D, P, Q, Z, &
@@ -48,6 +63,9 @@ contains
     integer(I4B), INTENT(IN) :: IPC !< preconditioner option
     integer(I4B), INTENT(IN) :: ICNVGOPT !< flow convergence criteria option
     integer(I4B), INTENT(IN) :: NORTH !< orthogonalization frequency
+    integer(I4B), INTENT(IN) :: ISCL !< scaling option
+    real(DP), DIMENSION(*), INTENT(IN) :: RSCALE !< factor returning the residual to model units
+    real(DP), DIMENSION(*), INTENT(IN) :: HSCALE !< factor returning the head change to model units
     real(DP), INTENT(IN) :: DVCLOSE !< dependent-variable closure criteria
     real(DP), INTENT(IN) :: RCLOSE !< flow closure criteria
     real(DP), INTENT(IN) :: L2NORM0 !< initial L-2 norm for system of equations
@@ -160,6 +178,7 @@ contains
         ! -- identify deltax and rmax
         tv = alpha * P(n)
         X(n) = X(n) + tv
+        IF (ISCL /= SCALING_NONE) tv = tv * HSCALE(n)
         IF (ABS(tv) > ABS(deltax)) THEN
           deltax = tv
           xloc = n
@@ -171,6 +190,7 @@ contains
         tv = D(n)
         tv = tv - alpha * Q(n)
         D(n) = tv
+        IF (ISCL /= SCALING_NONE) tv = tv * RSCALE(n)
         IF (ABS(tv) > ABS(rmax)) THEN
           rmax = tv
           rloc = n
@@ -198,7 +218,7 @@ contains
       END IF
       !
       ! -- TEST FOR SOLVER CONVERGENCE
-      IF (ICNVGOPT == 2 .OR. ICNVGOPT == 3 .OR. ICNVGOPT == 4) THEN
+      IF (uses_l2_norm(ICNVGOPT)) THEN
         rcnvg = l2norm
       ELSE
         rcnvg = rmax
@@ -208,10 +228,10 @@ contains
                              L2NORM0, EPFACT, DVCLOSE, RCLOSE)
       !
       ! -- CHECK FOR EXACT SOLUTION
-      IF (rcnvg == DZERO) ICNVG = 1
+      IF (rcnvg == DZERO) ICNVG = INNER_CONVERGED
       !
       ! -- CHECK FOR STANDARD CONVERGENCE
-      IF (ICNVG .NE. 0) EXIT INNER
+      IF (ICNVG /= INNER_NOT_CONVERGED) EXIT INNER
       !
       ! -- CHECK THAT CURRENT AND PREVIOUS rho ARE DIFFERENT
       lsame = is_close(rho, rho0)
@@ -237,10 +257,10 @@ contains
     END DO INNER
     !
     ! -- RESET ICNVG
-    IF (ICNVG < 0) ICNVG = 0
+    IF (ICNVG == INNER_FORCE_OUTER) ICNVG = INNER_NOT_CONVERGED
   end SUBROUTINE ims_base_cg
 
-  !> @ brief Preconditioned BiConjugate Gradient Stabilized linear accelerator
+  !> @brief Preconditioned BiConjugate Gradient Stabilized linear accelerator
   !!
   !!  Apply the Preconditioned BiConjugate Gradient Stabilized linear
   !!  accelerator to the current coefficient matrix, right-hand side, using
@@ -249,7 +269,7 @@ contains
   !<
   SUBROUTINE ims_base_bcgs(ICNVG, ITMAX, INNERIT, &
                            NEQ, NJA, NIAPC, NJAPC, &
-                           IPC, ICNVGOPT, NORTH, ISCL, DSCALE, &
+                           IPC, ICNVGOPT, NORTH, ISCL, RSCALE, HSCALE, &
                            DVCLOSE, RCLOSE, L2NORM0, EPFACT, &
                            IA0, JA0, A0, IAPC, JAPC, APC, &
                            X, B, D, P, Q, &
@@ -269,7 +289,8 @@ contains
     integer(I4B), INTENT(IN) :: ICNVGOPT !< flow convergence criteria option
     integer(I4B), INTENT(IN) :: NORTH !< orthogonalization frequency
     integer(I4B), INTENT(IN) :: ISCL !< scaling option
-    real(DP), DIMENSION(NEQ), INTENT(IN) :: DSCALE !< scaling vector
+    real(DP), DIMENSION(*), INTENT(IN) :: RSCALE !< factor returning the residual to model units
+    real(DP), DIMENSION(*), INTENT(IN) :: HSCALE !< factor returning the head change to model units
     real(DP), INTENT(IN) :: DVCLOSE !< dependent-variable closure criteria
     real(DP), INTENT(IN) :: RCLOSE !< flow closure criteria
     real(DP), INTENT(IN) :: L2NORM0 !< initial L-2 norm for system of equations
@@ -387,7 +408,7 @@ contains
       ! rmax = DZERO
       ! DO n = 1, NEQ
       !     tv = Q(n)
-      !     IF (ISCL.NE.0 ) tv = tv / DSCALE(n)
+      !     IF (ISCL.NE.0 ) tv = tv * RSCALE(n)
       !     IF (ABS(tv) > ABS(rmax) ) rmax = tv
       ! END DO
       ! IF (ABS(rmax).LE.DPREC) THEN
@@ -395,7 +416,7 @@ contains
       !   DO n = 1, NEQ
       !     tv      = alpha * PHAT(n)
       !     IF (ISCL.NE.0) THEN
-      !       tv = tv * DSCALE(n)
+      !       tv = tv * HSCALE(n)
       !     END IF
       !     X(n)  = X(n) + tv
       !     IF (ABS(tv) > ABS(deltax) ) deltax = tv
@@ -450,8 +471,8 @@ contains
         ! -- X AND DX
         tv = alpha * PHAT(n) + omega * QHAT(n)
         X(n) = X(n) + tv
-        IF (ISCL .NE. 0) THEN
-          tv = tv * DSCALE(n)
+        IF (ISCL /= SCALING_NONE) THEN
+          tv = tv * HSCALE(n)
         END IF
         IF (ABS(tv) > ABS(deltax)) THEN
           deltax = tv
@@ -465,8 +486,8 @@ contains
         ! -- RESIDUAL
         tv = Q(n) - omega * T(n)
         D(n) = tv
-        IF (ISCL .NE. 0) THEN
-          tv = tv / DSCALE(n)
+        IF (ISCL /= SCALING_NONE) THEN
+          tv = tv * RSCALE(n)
         END IF
         IF (ABS(tv) > ABS(rmax)) THEN
           rmax = tv
@@ -496,7 +517,7 @@ contains
       END IF
       !
       ! -- TEST FOR SOLVER CONVERGENCE
-      IF (ICNVGOPT == 2 .OR. ICNVGOPT == 3 .OR. ICNVGOPT == 4) THEN
+      IF (uses_l2_norm(ICNVGOPT)) THEN
         rcnvg = l2norm
       ELSE
         rcnvg = rmax
@@ -506,10 +527,10 @@ contains
                              L2NORM0, EPFACT, DVCLOSE, RCLOSE)
       !
       ! -- CHECK FOR EXACT SOLUTION
-      IF (rcnvg == DZERO) ICNVG = 1
+      IF (rcnvg == DZERO) ICNVG = INNER_CONVERGED
       !
       ! -- CHECK FOR STANDARD CONVERGENCE
-      IF (ICNVG .NE. 0) EXIT INNER
+      IF (ICNVG /= INNER_NOT_CONVERGED) EXIT INNER
       !
       ! -- CHECK THAT CURRENT AND PREVIOUS rho, alpha, AND omega ARE
       !    DIFFERENT
@@ -546,10 +567,10 @@ contains
     END DO INNER
     !
     ! -- RESET ICNVG
-    IF (ICNVG < 0) ICNVG = 0
+    IF (ICNVG == INNER_FORCE_OUTER) ICNVG = INNER_NOT_CONVERGED
   end SUBROUTINE ims_base_bcgs
 
-  !> @ brief Calculate LORDER AND IORDER
+  !> @brief Calculate LORDER AND IORDER
   !!
   !!  Calculate LORDER and IORDER for reordering.
   !!
@@ -580,9 +601,9 @@ contains
     END DO
     ! ALLOCATE (iwork0(NEQ))
     SELECT CASE (IORD)
-    CASE (1)
+    CASE (ORDER_RCM)
       CALL genrcm(NEQ, NJA, IA, JA, LORDER)
-    CASE (2)
+    CASE (ORDER_MD)
       nsp = 3 * NEQ + 4 * NJA
       allocate (iwork0(NEQ))
       allocate (iwork1(nsp))
@@ -611,7 +632,7 @@ contains
   end SUBROUTINE ims_base_calc_order
 
   !
-  !> @ brief Scale the coefficient matrix
+  !> @brief Scale the coefficient matrix
   !!
   !!  Scale the coefficient matrix (AMAT), the right-hand side (B),
   !!  and the estimate of the dependent variable (X).
@@ -642,7 +663,7 @@ contains
       !
       ! -- SYMMETRIC SCALING
       SELECT CASE (ISCL)
-      CASE (1)
+      CASE (SCALING_DIAGONAL)
         DO n = 1, NEQ
           id = IA(n)
           v = AMAT(id)
@@ -664,7 +685,7 @@ contains
         END DO
         !
         ! -- L-2 NORM SCALING
-      CASE (2)
+      CASE (SCALING_L2NORM)
         !
         ! -- SCALE EACH ROW SO THAT THE L-2 NORM IS 1
         DO n = 1, NEQ
@@ -754,7 +775,33 @@ contains
     END IF
   end SUBROUTINE ims_base_scale
 
-  !> @ brief Update the preconditioner
+  !> @brief Set the factors that return the residual and head change to
+  !! model units, in the order of the reordered system
+  !<
+  SUBROUTINE ims_base_cnvg_scale(NEQ, IORD, DSCALE, DSCALE2, LORDER, &
+                                 RSCALE, HSCALE)
+    ! -- dummy variables
+    integer(I4B), INTENT(IN) :: NEQ !< number of equations
+    integer(I4B), INTENT(IN) :: IORD !< reordering option
+    real(DP), DIMENSION(NEQ), INTENT(IN) :: DSCALE !< first scaling vector
+    real(DP), DIMENSION(NEQ), INTENT(IN) :: DSCALE2 !< second scaling vector
+    integer(I4B), DIMENSION(*), INTENT(INOUT) :: LORDER !< reordering mapping
+    real(DP), DIMENSION(NEQ), INTENT(INOUT) :: RSCALE !< residual factor
+    real(DP), DIMENSION(NEQ), INTENT(INOUT) :: HSCALE !< head change factor
+    ! -- local variables
+    integer(I4B) :: n
+    !
+    DO n = 1, NEQ
+      RSCALE(n) = DONE / DSCALE(n)
+      HSCALE(n) = DSCALE2(n)
+    END DO
+    IF (IORD /= ORDER_NONE) THEN
+      CALL dvperm(NEQ, RSCALE, LORDER)
+      CALL dvperm(NEQ, HSCALE, LORDER)
+    END IF
+  end SUBROUTINE ims_base_cnvg_scale
+
+  !> @brief Update the preconditioner
   !!
   !!  Update the preconditioner using the current coefficient matrix.
   !!
@@ -801,15 +848,17 @@ contains
     integer(I4B) :: icount
     integer(I4B) :: ierr
     real(DP) :: delta
+    real(DP) :: relax_used
     ! -- formats
 2000 FORMAT(/, ' MATRIX IS SEVERELY NON-DIAGONALLY DOMINANT.', &
             /, ' ADDED SMALL VALUE TO PIVOT ', i0, ' TIMES IN', &
             ' IMSLINEARSUB_PCU.')
     !
     ! -- initialize local variables
-    ipcflag = 0
+    ipcflag = PCFLAG_OK
     icount = 0
     delta = DZERO
+    relax_used = RELAX
     PCSCALE: DO
       SELECT CASE (IPC)
         !
@@ -817,14 +866,14 @@ contains
       CASE (IPC_ILU0, IPC_MILU0)
         CALL ims_base_pcilu0(NJA, NEQ, AMAT, IA, JA, &
                              APC, IAPC, JAPC, IW, W, &
-                             RELAX, ipcflag, delta)
+                             relax_used, ipcflag, delta)
         !
         ! -- ILUT AND MILUT
       CASE (IPC_ILUT, IPC_MILUT)
         ierr = 0
         CALL ilut(NEQ, AMAT, JA, IA, LEVEL, DROPTOL, &
                   APC, JLU, IW, NJAPC, WLU, JW, ierr, &
-                  relax, ipcflag, delta)
+                  relax_used, ipcflag, delta)
         if (ierr /= 0) then
           if (ierr > 0) then
             write (errmsg, '(a,1x,i0,1x,a)') &
@@ -838,18 +887,31 @@ contains
         !
         ! -- ADDITIONAL PRECONDITIONERS
       CASE DEFAULT
-        ipcflag = 0
+        ipcflag = PCFLAG_OK
       END SELECT
-      IF (ipcflag < 1) THEN
+      IF (ipcflag < PCFLAG_BADPIVOT) THEN
         EXIT PCSCALE
       END IF
+      !
+      ! -- a modified factorization can break down where the unmodified
+      !    one does not: first retry without relaxation
+      if (relax_used > DZERO) then
+        relax_used = DZERO
+        ipcflag = 0
+        cycle PCSCALE
+      end if
       delta = 1.5d0 * delta + DEM3
-      ipcflag = 0
+      ipcflag = PCFLAG_OK
       IF (delta > DHALF) THEN
         delta = DHALF
-        ipcflag = 2
+        ipcflag = PCFLAG_REPLACE
       END IF
       icount = icount + 1
+      !
+      ! -- replace bad pivots on the last attempt so it completes
+      if (icount == 10) then
+        ipcflag = PCFLAG_REPLACE
+      end if
       !
       ! -- terminate pcscale loop if not making progress
       if (icount > 10) then
@@ -864,7 +926,7 @@ contains
     end if
   end SUBROUTINE ims_base_pcu
 
-  !> @ brief Jacobi preconditioner
+  !> @brief Jacobi preconditioner
   !!
   !!  Calculate the Jacobi preconditioner (inverse of the diagonal) using
   !!  the current coefficient matrix.
@@ -900,7 +962,7 @@ contains
     END DO
   end SUBROUTINE ims_base_pcjac
 
-  !> @ brief Apply the Jacobi preconditioner
+  !> @brief Apply the Jacobi preconditioner
   !!
   !!  Apply the Jacobi preconditioner and return the resultant vector.
   !!
@@ -921,7 +983,7 @@ contains
     END DO
   end SUBROUTINE ims_base_jaca
 
-  !> @ brief Update the ILU0 preconditioner
+  !> @brief Update the ILU0 preconditioner
   !!
   !!  Update the ILU0 preconditioner using the current coefficient matrix.
   !!
@@ -1003,12 +1065,12 @@ contains
         !
         ! -- USE SMALL VALUE IF DIAGONAL SCALING IS NOT EFFECTIVE FOR
         !    PIVOTS THAT CHANGE THE SIGN OF THE DIAGONAL
-        IF (IPCFLAG > 1) THEN
+        IF (IPCFLAG == PCFLAG_REPLACE) THEN
           tl = SIGN(DEM6, d)
           !
           ! -- DIAGONAL SCALING CONTINUES TO BE EFFECTIVE
         ELSE
-          IPCFLAG = 1
+          IPCFLAG = PCFLAG_BADPIVOT
           EXIT MAIN
         END IF
       END IF
@@ -1016,12 +1078,12 @@ contains
         !
         ! -- USE SMALL VALUE IF DIAGONAL SCALING IS NOT EFFECTIVE FOR
         !    ZERO PIVOTS
-        IF (IPCFLAG > 1) THEN
+        IF (IPCFLAG == PCFLAG_REPLACE) THEN
           tl = SIGN(DEM6, d)
           !
           ! -- DIAGONAL SCALING CONTINUES TO BE EFFECTIVE FOR ELIMINATING
         ELSE
-          IPCFLAG = 1
+          IPCFLAG = PCFLAG_BADPIVOT
           EXIT MAIN
         END IF
       END IF
@@ -1038,11 +1100,20 @@ contains
       END DO
     END DO MAIN
     !
-    ! -- RESET IPCFLAG IF SUCCESSFUL COMPLETION OF MAIN
-    IPCFLAG = 0
+    ! -- AFTER SUCCESSFUL COMPLETION OF MAIN, WHICH LEAVES n = NEQ + 1, SCALE
+    !    THE UPPER ENTRIES BY THE INVERSE OF THE DIAGONAL AND RESET IPCFLAG;
+    !    AFTER EXIT MAIN IPCFLAG STAYS 1 SO THE CALLER RETRIES
+    IF (n > NEQ) THEN
+      DO n = 1, NEQ
+        DO j = JAPC(n), IAPC(n + 1) - 1
+          APC(j) = APC(j) * APC(n)
+        END DO
+      END DO
+      IPCFLAG = PCFLAG_OK
+    END IF
   end SUBROUTINE ims_base_pcilu0
 
-  !> @ brief Apply the ILU0 and MILU0 preconditioners
+  !> @brief Apply the ILU0 and MILU0 preconditioners
   !!
   !!  Apply the ILU0 and MILU0 preconditioners to the passed vector (R).
   !!
@@ -1076,23 +1147,21 @@ contains
       D(n) = tv
     END DO FORWARD
     !
-    ! -- BACKWARD SOLVE - D = D / U
+    ! -- BACKWARD SOLVE - D = D / U, WITH THE NEAREST COLUMN SUBTRACTED
+    !    LAST TO SHORTEN THE DEPENDENCY CHAIN
     BACKWARD: DO n = NEQ, 1, -1
-      ic0 = IAPC(n)
       ic1 = IAPC(n + 1) - 1
       iu = JAPC(n)
-      tv = D(n)
-      UPPER: DO j = iu, ic1
+      tv = D(n) * APC(n)
+      UPPER: DO j = ic1, iu, -1
         jcol = JAPC(j)
         tv = tv - APC(j) * D(jcol)
       END DO UPPER
-      !
-      ! -- COMPUTE D FOR DIAGONAL - D = D / U
-      D(n) = tv * APC(n)
+      D(n) = tv
     END DO BACKWARD
   end SUBROUTINE ims_base_ilu0a
 
-  !> @ brief Test for solver convergence
+  !> @brief Test for solver convergence
   !!
   !!  General routine for testing for solver convergence based on the
   !!  user-specified convergence option (Icnvgopt).
@@ -1113,37 +1182,38 @@ contains
     real(DP), INTENT(IN) :: Dvclose !< Maximum depenendent-variable change allowed
     real(DP), INTENT(IN) :: Rclose !< Maximum flow change allowed
     ! -- code
-    IF (Icnvgopt == 0) THEN
+    SELECT CASE (Icnvgopt)
+    CASE (CNVG_DEFAULT)
       IF (ABS(Dvmax) <= Dvclose .AND. ABS(Rmax) <= Rclose) THEN
-        Icnvg = 1
+        Icnvg = INNER_CONVERGED
       END IF
-    ELSE IF (Icnvgopt == 1) THEN
+    CASE (CNVG_STRICT)
       IF (ABS(Dvmax) <= Dvclose .AND. ABS(Rmax) <= Rclose) THEN
         IF (iiter == 1) THEN
-          Icnvg = 1
+          Icnvg = INNER_CONVERGED
         ELSE
-          Icnvg = -1
+          Icnvg = INNER_FORCE_OUTER
         END IF
       END IF
-    ELSE IF (Icnvgopt == 2) THEN
+    CASE (CNVG_L2NORM_RCLOSE)
       IF (ABS(Dvmax) <= Dvclose .OR. Rmax <= Rclose) THEN
-        Icnvg = 1
+        Icnvg = INNER_CONVERGED
       ELSE IF (Rmax <= Rmax0 * Epfact) THEN
-        Icnvg = -1
+        Icnvg = INNER_FORCE_OUTER
       END IF
-    ELSE IF (Icnvgopt == 3) THEN
+    CASE (CNVG_RELATIVE_RCLOSE)
       IF (ABS(Dvmax) <= Dvclose) THEN
-        Icnvg = 1
+        Icnvg = INNER_CONVERGED
       ELSE IF (Rmax <= Rmax0 * Rclose) THEN
-        Icnvg = -1
+        Icnvg = INNER_FORCE_OUTER
       END IF
-    ELSE IF (Icnvgopt == 4) THEN
+    CASE (CNVG_L2NORM_RELATIVE_RCLOSE)
       IF (ABS(Dvmax) <= Dvclose .AND. Rmax <= Rclose) THEN
-        Icnvg = 1
+        Icnvg = INNER_CONVERGED
       ELSE IF (Rmax <= Rmax0 * Epfact) THEN
-        Icnvg = -1
+        Icnvg = INNER_FORCE_OUTER
       END IF
-    END IF
+    END SELECT
   end SUBROUTINE ims_base_testcnvg
 
   subroutine ims_calc_pcdims(neq, nja, ia, level, ipc, &
@@ -1171,7 +1241,7 @@ contains
     njapc = nja
 
     ! ILUT and MILUT
-    if (ipc == 3 .or. ipc == 4) then
+    if (ipc == IPC_ILUT .or. ipc == IPC_MILUT) then
       niapc = neq
       if (level > 0) then
         iwk = neq * (level * 2 + 1)
@@ -1197,7 +1267,7 @@ contains
 
   end subroutine ims_calc_pcdims
 
-  !> @ brief Generate CRS pointers for the preconditioner
+  !> @brief Generate CRS pointers for the preconditioner
   !!
   !!  Generate the CRS row and column pointers for the preconditioner.
   !!  JAPC(1:NEQ) hHas the position of the upper entry for a row,
@@ -1319,13 +1389,13 @@ contains
     integer(I4B) :: kstp !< time step number
     real(DP) :: epfact !< factor for decreasing convergence criteria in subsequent Picard iterations
 
-    if (icnvgopt == 2) then
+    if (icnvgopt == CNVG_L2NORM_RCLOSE) then
       if (kstp == 1) then
         epfact = 0.01
       else
         epfact = 0.10
       end if
-    else if (icnvgopt == 4) then
+    else if (icnvgopt == CNVG_L2NORM_RELATIVE_RCLOSE) then
       epfact = DEM4
     else
       epfact = DONE

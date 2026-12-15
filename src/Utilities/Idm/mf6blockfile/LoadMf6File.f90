@@ -323,7 +323,7 @@ contains
           if (idt%in_record) then
             call this%parse_record_tag(iblk, idt, .false.)
           else
-            call this%load_tag(iblk, idt)
+            call this%load_tag(idt)
           end if
         end do
       end if
@@ -379,7 +379,7 @@ contains
                                  this%mf6_input%component_type, &
                                  this%mf6_input%subcomponent_type, &
                                  inidt%tagname, nwords, words)
-      call this%load_tag(iblk, inidt)
+      call this%load_tag(inidt)
       istart = 3
     else
       call this%parser%GetStringCaps(tag)
@@ -401,12 +401,12 @@ contains
                  this%mf6_input%block_dfns(iblk)%blockname, &
                  tag, this%filename)
           ! avoid namespace collisions (CIM)
-          if (tag /= 'PRINT_FORMAT') call this%load_tag(iblk, inidt)
-          call this%load_tag(iblk, idt)
+          if (tag /= 'PRINT_FORMAT') call this%load_tag(inidt)
+          call this%load_tag(idt)
           istart = 4
         end if
       else
-        call this%load_tag(iblk, inidt)
+        call this%load_tag(inidt)
         nwords = 0
       end if
     end if
@@ -449,7 +449,7 @@ contains
             call this%parser%StoreErrorUnit()
           end if
         end if
-        call this%load_tag(iblk, idt)
+        call this%load_tag(idt)
       end if
     end do
 
@@ -459,32 +459,18 @@ contains
   !> @brief load input keyword
   !! Load input associated with tag key into the memory manager.
   !<
-  subroutine load_tag(this, iblk, idt)
-    use FeatureFlagsModule, only: developmode
+  subroutine load_tag(this, idt)
     use ArrayHandlersModule, only: expandarray
+    use LoadContextModule, only: check_developmode_param
     class(LoadMf6FileType) :: this
-    integer(I4B), intent(in) :: iblk
     type(InputParamDefinitionType), pointer, intent(in) :: idt !< input data type object describing this record
-    character(len=LINELENGTH) :: dev_msg
 
-    ! check if input param is developmode
-    if (idt%developmode) then
-      dev_msg = 'Input tag "'//trim(idt%tagname)// &
-        &'" read from file "'//trim(this%filename)// &
-        &'" is still under development. Install the &
-        &nightly build or compile from source with IDEVELOPMODE = 1.'
-      call developmode(dev_msg, this%iout)
-    end if
+    call check_developmode_param(idt, this%filename)
 
     ! allocate and load data type
     select case (idt%datatype)
     case ('KEYWORD')
       call load_keyword_type(this%parser, idt, this%mf6_input%mempath, this%iout)
-      ! check/set as dev option
-      if (idt%tagname(1:4) == 'DEV_' .and. &
-          this%mf6_input%block_dfns(iblk)%blockname == 'OPTIONS') then
-        call this%parser%DevOpt()
-      end if
     case ('STRING')
       if (idt%shape == 'NAUX') then
         call load_auxvar_names(this%parser, idt, this%mf6_input%mempath, &
@@ -563,7 +549,8 @@ contains
   !!
   !<
   subroutine parse_structarray_block(this, iblk)
-    use StructArrayModule, only: StructArrayType, constructStructArray
+    use StructArrayModule, only: StructArrayType, constructStructArray, &
+                                 destructStructArray
     use LoadContextModule, only: LoadContextType, is_feature_keystring
     class(LoadMf6FileType) :: this
     integer(I4B), intent(in) :: iblk
@@ -667,10 +654,26 @@ contains
             call store_error(errmsg)
             call this%parser%StoreErrorUnit()
           end if
+          ! a negative row count from input is invalid; only a block without
+          ! a given dimension uses deferred sizing. A negative sum comes from
+          ! per-row counts (e.g. NLAKECONN), which the package checks itself.
+          if (is_sum_shape .and. nrows < 0) then
+            nrows = -1
+          else if (nrows < 0) then
+            write (errmsg, '(3a,i0,a)') 'Dimension "', trim(shape_name), &
+              '" must not be negative (found ', nrows, ').'
+            call store_error(errmsg)
+            call this%parser%StoreErrorUnit()
+          end if
         end if
       end if
       ! -- else: shape variable not found; nrows stays at its initial -1, so
       !    the block falls back to deferred sizing
+    end if
+
+    ! a repeated block replaces the reader of the previous instance
+    if (associated(this%structarray)) then
+      call destructStructArray(this%structarray)
     end if
 
     ! create a structured array; use a larger deferred init for blocks with no
@@ -729,6 +732,9 @@ contains
       nrowsread = this%structarray%read_from_parser(this%parser, this%ts_active, &
                                                     this%iout, this%filename)
     end if
+
+    ! set number of rows read
+    if (associated(ctx%nbound)) ctx%nbound = nrowsread
 
     ! record which rows of time series capable columns are linked
     call this%alloc_tslink(iblk)
@@ -1357,7 +1363,7 @@ contains
   !! For a block with time series capable double columns, allocate
   !! TSLINK_<id>, an integer array (ncol, nrow) that is nonzero where a row's
   !! value is linked to a time series, and TSLINKVARS_<id>, the names of its
-  !! columns, where <id> identifies the block (see tslink_id). Packages use
+  !! columns, where \<id\> identifies the block (see tslink_id). Packages use
   !! these to apply time series updates to linked values only.
   !<
   subroutine alloc_tslink(this, iblk)

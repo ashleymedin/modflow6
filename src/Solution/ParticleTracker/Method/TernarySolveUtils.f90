@@ -2,8 +2,8 @@ module TernarySolveUtils
 
   use KindModule, only: I4B, DP, LGP
   use GeomUtilModule, only: skew
-  use ConstantsModule, only: DPREC, DZERO, DONE
-  use MathUtilModule, only: f1d, zero_ch, zero_br
+  use ConstantsModule, only: DPREC, DZERO, DONE, DTEN, DSAME
+  use MathUtilModule, only: f1d, zero_ch, zero_br, is_close
   use ErrorUtilModule, only: pstop
 
   private
@@ -19,6 +19,11 @@ module TernarySolveUtils
   public :: soln_brent
   public :: soln_chand
   public :: alpfun
+  public :: DSAMEBARY
+
+  !> Barycentric coordinates this close are treated as equal. Narrower
+  !! than the nudge that moves a particle off a subcell face.
+  real(DP), parameter :: DSAMEBARY = DTEN * DSAME
 
   ! global data
   real(DP) ca1, ca2, ca3, cb1, cb2 !< Analytical solution coefficients
@@ -29,6 +34,10 @@ module TernarySolveUtils
 contains
 
   !> @brief Traverse triangular cell
+  !!
+  !! Exit times within roundoff are tied, as at a cell corner.
+  !! Ties go to the lowest-numbered face, so the cell face first.
+  !<
   subroutine traverse_triangle(isolv, tol, texit, &
                                alpexit, betexit, &
                                itrifaceenter, itrifaceexit, &
@@ -78,20 +87,69 @@ contains
 
     ! Note that while the numbering of triangle faces is generally zero-based
     ! (0, 1, 2), itrifaceexit, which gets passed out, is one-based (1, 2, 3).
-    if (texit .eq. texit0) then
+    if (is_close(texit0, texit)) then
+      texit = texit0
       alpexit = alpexit0
       betexit = betexit0
       itrifaceexit = 1
-    else if (texit .eq. texit1) then
+    else if (is_close(texit1, texit)) then
+      texit = texit1
       alpexit = alpexit1
       betexit = betexit1
       itrifaceexit = 2
-    else if (texit .eq. texit2) then
+    else
+      texit = texit2
       alpexit = alpexit2
       betexit = betexit2
       itrifaceexit = 3
     end if
-    if (texit .eq. huge(1d0)) itrifaceexit = 0
+    if (texit .eq. huge(1d0)) then
+      itrifaceexit = 0
+      call exit_at_vertex(beti, texit, alpexit, betexit, itrifaceexit)
+    end if
+
+  end subroutine
+
+  !> @brief Exit at a vertex when no face finds an exit
+  !!
+  !! A trajectory that leaves the triangle crosses a face. When none
+  !! reports a crossing, roundoff has put the crossing just past a vertex,
+  !! where two faces meet. Beta is monotone along the trajectory, so if it
+  !! reaches 0 the particle exits through face 0 (beta = 0) at that time,
+  !! at the nearer end of it, and if it reaches 1 it exits at vertex 2
+  !! (beta = 1). If beta reaches neither, the particle approaches a
+  !! stagnation point and no exit is set.
+  !<
+  subroutine exit_at_vertex(beti, texit, alpexit, betexit, itrifaceexit)
+    ! dummy
+    real(DP), intent(in) :: beti
+    real(DP), intent(inout) :: texit
+    real(DP), intent(inout) :: alpexit
+    real(DP), intent(inout) :: betexit
+    integer(I4B), intent(inout) :: itrifaceexit
+    ! local
+    real(DP) :: betsollo
+    real(DP) :: betsolhi
+    real(DP) :: t
+    real(DP) :: alpt
+    integer(I4B) :: ibettrend
+
+    call get_bet_soln_limits(beti, betsollo, betsolhi, ibettrend)
+    if (ibettrend .lt. 0 .and. betsollo .lt. DZERO) then
+      call get_t_alpt(DZERO, t, alpt)
+      if (t .le. DZERO) return
+      texit = t
+      alpexit = min(max(alpt, DZERO), DONE)
+      betexit = DZERO
+      itrifaceexit = 1
+    else if (ibettrend .gt. 0 .and. betsolhi .gt. DONE) then
+      call get_t_alpt(DONE, t, alpt)
+      if (t .le. DZERO) return
+      texit = t
+      alpexit = DZERO
+      betexit = DONE
+      itrifaceexit = 2
+    end if
 
   end subroutine
 
@@ -242,7 +300,6 @@ contains
       wratv = (wab / wbb) * cv0(2)
       acoef = cv0(1) - wratv
       bcoef = wratv + wab * beti
-      afact = acoef / waa
       vfact = cv0(2) / wbb
       ! Coefs for beta do not depend on whether waa = 0 or not
       cb1 = -vfact ! const term in beta
@@ -250,6 +307,7 @@ contains
       ! Coefs for alpha
       if (dabs(waa) .gt. zerotol) then
         ! Case waa <> 0, wbb <> 0
+        afact = acoef / waa
         if (dabs(wbb - waa) .gt. zerotol) then
           ! Subcase wbb <> waa
           bfact = bcoef / (wbb - waa)
@@ -382,12 +440,12 @@ contains
             ! Can't exit along beta = 0
             texit = huge(DONE)
           else
-            ! get alpt and check it
+            ! get alpt and check it, allowing roundoff at corners
             call get_t_alpt(DZERO, t, alpt)
-            if ((alpt .ge. DZERO) .and. (alpt .le. DONE)) then
+            if ((alpt .ge. -DSAMEBARY) .and. (alpt .le. DONE + DSAMEBARY)) then
               ! alpt within the edge, so exit found
               texit = t
-              alpexit = alpt
+              alpexit = min(max(alpt, DZERO), DONE)
               betexit = DZERO
             else
               ! alpt not within the edge, so not an exit
@@ -445,7 +503,7 @@ contains
               betexit = beti
               if (dabs(waa) > zerotol) then
                 alplim = -v0alpstar / waa
-                texit = dlog(alpexit - alplim / (alpi - alplim)) / waa
+                texit = dlog((alpexit - alplim) / (alpi - alplim)) / waa
               else
                 texit = (alpexit - alpi) / v0alpstar
               end if

@@ -5,10 +5,12 @@ module MethodSubcellPollockModule
   use MethodSubcellModule, only: MethodSubcellType
   use SubcellRectModule, only: SubcellRectType, create_subcell_rect
   use ParticleModule, only: ParticleType
+  use GeomUtilModule, only: FrameType
   use PrtFmiModule, only: PrtFmiType
   use BaseDisModule, only: DisBaseType
   use CellModule, only: CellType
   use ConstantsModule, only: DZERO, DONE
+  use MathUtilModule, only: is_close
   use DomainModule, only: DomainType
   use SubcellModule, only: SubcellType
   use ListModule, only: ListType
@@ -60,25 +62,12 @@ contains
     class(MethodSubcellPollockType), intent(inout) :: this
     type(ParticleType), pointer, intent(inout) :: particle
     real(DP), intent(in) :: tmax
-    ! local
-    real(DP) :: x_origin
-    real(DP) :: y_origin
-    real(DP) :: sinrot
-    real(DP) :: cosrot
 
     select type (subcell => this%subcell)
     type is (SubcellRectType)
-      ! Transform particle position into local subcell coordinates,
-      ! track particle across subcell, convert back to model coords
-      ! (sinrot and cosrot should be 0 and 1, respectively, i.e. no
-      ! rotation, also no z translation; only x and y translations,
-      ! since subcell%zOrigin is always 0 -- z is translated once,
-      ! at the cell level, not again here)
-      x_origin = subcell%xOrigin
-      y_origin = subcell%yOrigin
-      sinrot = subcell%sinrot
-      cosrot = subcell%cosrot
-      call particle%transform(x_origin, y_origin)
+      ! Convert from cell to subcell coordinates (no rotation
+      ! or z translation, these are done at cell level)
+      call particle%enter_frame(FrameType(subcell%xOrigin, subcell%yOrigin))
 
       ! Clamp the particle into the subcell in case roundoff in the
       ! model-to-local coordinate transform (e.g. under grid rotation)
@@ -89,7 +78,7 @@ contains
       particle%z = min(max(particle%z, DZERO), subcell%dz)
 
       call this%track_subcell(subcell, particle, tmax)
-      call particle%transform(x_origin, y_origin, invert=.true.)
+      call particle%leave_frame()
     end select
   end subroutine apply_msp
 
@@ -101,7 +90,7 @@ contains
   !! this context and for any modifications or errors.
   !<
   subroutine track_subcell(this, subcell, particle, tmax)
-    use ParticleModule, only: ACTIVE, TERM_NO_EXITS_SUB, TERM_TIMEOUT
+    use ParticleModule, only: TERM_NO_EXITS_SUB
     use ParticleEventModule, only: TIMESTEP, FEATEXIT
     ! dummy
     class(MethodSubcellPollockType), intent(inout) :: this
@@ -110,6 +99,7 @@ contains
     real(DP), intent(in) :: tmax
     ! local
     real(DP) :: dt, dtexit, texit
+    logical(LGP) :: snap
     real(DP) :: t, x, y, z
     real(DP) :: t0, x0, y0, z0
     integer(I4B) :: i, exit_face, exit_soln
@@ -136,6 +126,9 @@ contains
     end if
     texit = particle%ttrack + dtexit
 
+    ! Snap an exit within tolerance of the step end.
+    if (t0 /= tmax .and. is_close(texit, tmax)) texit = tmax
+
     ! Terminate if no valid exit solution was found.
     ! MP7 is more nuanced in determining what to do
     ! here. It considers whether this stress period
@@ -158,11 +151,19 @@ contains
     ! option is on, otherwise times in this period and time step only.
     call this%tracktimes%advance()
     if (this%tracktimes%any()) then
+      snap = .not. is_close(texit, t0)
       do i = this%tracktimes%selection(1), this%tracktimes%selection(2)
         t = this%tracktimes%times(i)
+        if (t <= particle%tusertime) cycle ! already reported
         if (t < particle%ttrack) cycle
+        ! Snap the exit to the first tracking time after it, if within
+        ! tolerance and the subcell isn't crossed within tolerance.
+        if (t > texit) then
+          if (snap .and. t <= tmax .and. is_close(t, texit)) texit = t
+          snap = .false.
+        end if
         if (t > texit .or. t > tmax) exit
-        dt = t - t0
+        dt = min(t - t0, dtexit)
         x = new_x(exit_x%v, exit_x%dvdx, subcell%vx1, subcell%vx2, &
                   dt, x0, subcell%dx, exit_x%status == 1)
         y = new_x(exit_y%v, exit_y%dvdx, subcell%vy1, subcell%vy2, &
@@ -173,7 +174,6 @@ contains
         particle%y = y * subcell%dy
         particle%z = z * subcell%dz
         particle%ttrack = t
-        particle%istatus = ACTIVE
         call this%usertime(particle)
       end do
     end if
@@ -190,7 +190,6 @@ contains
       z = new_x(exit_z%v, exit_z%dvdx, subcell%vz1, subcell%vz2, &
                 dt, z0, subcell%dz, exit_z%status == 1)
       exit_face = 0
-      particle%istatus = ACTIVE
       particle%advancing = .false.
       particle%x = x * subcell%dx
       particle%y = y * subcell%dy
@@ -236,11 +235,23 @@ contains
     particle%z = z * subcell%dz
     particle%ttrack = t
     particle%iboundary(LEVEL_SUBFEATURE) = exit_face
-    call this%subcellexit(particle)
+    call this%subcellexit(particle, tmax)
 
   end subroutine track_subcell
 
   !> @brief Pick the exit solution with the shortest travel time
+  !!
+  !! Travel times within roundoff of each other (is_close) are tied,
+  !! and ties go to the first direction: x, then y, then z. A particle
+  !! aimed exactly at a corner or edge reaches its faces at the same
+  !! time, but the travel times are computed from different velocity
+  !! components and can differ in the last few bits, which would let
+  !! roundoff, and so the compiler, decide which neighbor it enters.
+  !! Times that differ by more than roundoff are left to the math:
+  !! a near-corner is genuine sensitivity to the input. Comparisons
+  !! are against the running minimum, so a chain of near-ties isn't
+  !! transitive, but the result is still deterministic.
+  !<
   function pick_exit(exit_solutions) result(exit_soln)
     type(LinearExitSolutionType), intent(in) :: exit_solutions(3)
     integer(I4B) :: exit_soln
@@ -254,15 +265,24 @@ contains
       exit_soln = 1 ! x
       dtmin = exit_solutions(1)%dt
     end if
-    if (exit_solutions(2)%status < 2 .and. &
-        exit_solutions(2)%dt < dtmin) then
+    if (shorter(exit_solutions(2))) then
       exit_soln = 2 ! y
       dtmin = exit_solutions(2)%dt
     end if
-    if (exit_solutions(3)%status < 2 .and. &
-        exit_solutions(3)%dt < dtmin) then
+    if (shorter(exit_solutions(3))) then
       exit_soln = 3 ! z
     end if
+
+  contains
+
+    !> @brief Whether an exit is shorter than the best so far,
+    !! by more than roundoff.
+    logical function shorter(exit_solution)
+      type(LinearExitSolutionType), intent(in) :: exit_solution
+      shorter = exit_solution%status < 2 .and. &
+                exit_solution%dt < dtmin .and. &
+                .not. is_close(exit_solution%dt, dtmin)
+    end function shorter
 
   end function pick_exit
 
@@ -394,6 +414,7 @@ contains
       x = xL * dx
       if (v1 .gt. zro) dt = (dx - x) / v1
       if (v1 .lt. zrom) dt = -x / v1
+      if (dt < DZERO) dt = DZERO
       dvdx = DZERO
       status = OK_EXIT_CONSTANT
       return
@@ -401,8 +422,16 @@ contains
 
     ! Velocity has a linear variation.
     ! Compute velocity corresponding to particle position.
+    ! Take the face velocity exactly if the particle is on a face,
+    ! rather than rely on the interpolation reproducing it.
     dvdx = dv / dx
-    v = (DONE - xL) * v1 + xL * v2
+    if (xL <= DZERO) then
+      v = v1
+    else if (xL >= DONE) then
+      v = v2
+    else
+      v = (DONE - xL) * v1 + xL * v2
+    end if
 
     ! If flow is into the cell from both sides there is no outflow.
     ! In that case, set status = 3 and return.
@@ -454,7 +483,12 @@ contains
     end if
 
     ! Compute travel time to exit face. Return with status = 0.
-    dt = log(vr) / dvdx
+    ! A particle on the face it's moving towards exits immediately.
+    if ((xL <= DZERO .and. v < DZERO) .or. (xL >= DONE .and. v > DZERO)) then
+      dt = DZERO
+    else
+      dt = max(log(vr) / dvdx, DZERO)
+    end if
     status = OK_EXIT
 
   end function calculate_dt

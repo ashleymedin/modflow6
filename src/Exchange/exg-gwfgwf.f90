@@ -11,8 +11,7 @@ module GwfGwfExchangeModule
 
   use KindModule, only: DP, I4B, LGP
   use SimVariablesModule, only: errmsg
-  use SimModule, only: count_errors, store_error, store_error_filename, &
-                       store_error_unit
+  use SimModule, only: count_errors, store_error, store_error_filename
   use BaseModelModule, only: BaseModelType, GetBaseModelFromList
   use BaseExchangeModule, only: BaseExchangeType, AddBaseExchangeToList
   use BaseDisModule, only: DisBaseType
@@ -98,6 +97,7 @@ module GwfGwfExchangeModule
     procedure :: read_mvr
     procedure, private :: calc_cond_sat
     procedure, private :: condcalc
+    procedure, private :: calc_hy_horizontal
     procedure, private :: rewet
     procedure, private :: qcalc
     procedure, private :: gwf_gwf_chd_bd
@@ -114,7 +114,7 @@ module GwfGwfExchangeModule
 
 contains
 
-  !> @ brief Create GWF GWF exchange
+  !> @brief Create GWF GWF exchange
   !!
   !! Create a new GWF to GWF exchange object.
   !<
@@ -199,18 +199,23 @@ contains
     call obs_cr(exchange%obs, exchange%inobs)
   end subroutine gwfexchange_create
 
-  !> @ brief Define GWF GWF exchange
+  !> @brief Define GWF GWF exchange
   !!
   !! Define GWF to GWF exchange object.
   !<
   subroutine gwf_gwf_df(this)
     ! -- modules
     use SimVariablesModule, only: iout
-    use InputOutputModule, only: getunit, openfile
+    use ConstantsModule, only: LENMEMPATH
+    use MemoryManagerModule, only: mem_setptr
+    use CharacterStringModule, only: CharacterStringType
     use GhostNodeModule, only: gnc_cr
     ! -- dummy
     class(GwfExchangeType) :: this !<  GwfExchangeType
     ! -- local
+    type(CharacterStringType), dimension(:), pointer, &
+      contiguous :: gnc6_mempaths
+    character(len=LENMEMPATH) :: gncmempath
     !
     ! -- log the exchange
     write (iout, '(/a,a)') ' Creating exchange: ', this%name
@@ -248,7 +253,9 @@ contains
     ! -- Create and read ghost node information
     if (this%ingnc > 0) then
       if (associated(this%gwfmodel1) .and. associated(this%gwfmodel2)) then
-        call gnc_cr(this%gnc, this%name, this%ingnc, iout)
+        call mem_setptr(gnc6_mempaths, 'GNC6_MEMPATH', this%input_mempath)
+        gncmempath = gnc6_mempaths(1)
+        call gnc_cr(this%gnc, this%name, gncmempath, this%ingnc, iout)
         call this%read_gnc()
       end if
     end if
@@ -356,7 +363,7 @@ contains
     end if
   end subroutine validate_exchange
 
-  !> @ brief Add connections
+  !> @brief Add connections
   !!
   !! Override parent exg_ac so that gnc can add connections here.
   !<
@@ -383,7 +390,7 @@ contains
     end if
   end subroutine gwf_gwf_ac
 
-  !> @ brief Map connections
+  !> @brief Map connections
   !!
   !! Map the connections in the global matrix
   !<
@@ -410,7 +417,7 @@ contains
     end if
   end subroutine gwf_gwf_mc
 
-  !> @ brief Allocate and read
+  !> @brief Allocate and read
   !!
   !! Allocated and read and calculate saturated conductance
   !<
@@ -428,7 +435,7 @@ contains
     call this%obs%obs_ar()
   end subroutine gwf_gwf_ar
 
-  !> @ brief Read and prepare
+  !> @brief Read and prepare
   !!
   !! Read new data for mover and obs
   !<
@@ -448,7 +455,7 @@ contains
     call this%gwf_gwf_rp_obs()
   end subroutine gwf_gwf_rp
 
-  !> @ brief Advance
+  !> @brief Advance
   !!
   !! Advance mover and obs
   !<
@@ -463,7 +470,7 @@ contains
     call this%obs%obs_ad()
   end subroutine gwf_gwf_ad
 
-  !> @ brief Calculate coefficients
+  !> @brief Calculate coefficients
   !!
   !! Rewet as necessary
   !<
@@ -481,7 +488,7 @@ contains
     call this%rewet(kiter)
   end subroutine gwf_gwf_cf
 
-  !> @ brief Fill coefficients
+  !> @brief Fill coefficients
   !!
   !! Calculate conductance and fill coefficient matrix
   !<
@@ -549,7 +556,7 @@ contains
     end if
   end subroutine gwf_gwf_fc
 
-  !> @ brief Fill Newton
+  !> @brief Fill Newton
   !!
   !! Fill amatsln with Newton terms
   !<
@@ -655,7 +662,7 @@ contains
     end do
   end subroutine gwf_gwf_fn
 
-  !> @ brief Calculate flow
+  !> @brief Calculate flow
   !!
   !! Calculate flow between two cells and store in simvals, also set
   !! information needed for specific discharge calculation
@@ -851,7 +858,7 @@ contains
     end do
   end subroutine gwf_gwf_set_flow_to_npf
 
-  !> @ brief Budget
+  !> @brief Budget
   !!
   !! Accumulate budget terms
   !<
@@ -897,7 +904,7 @@ contains
     if (this%inmvr > 0) call this%mvr%mvr_bd()
   end subroutine gwf_gwf_bd
 
-  !> @ brief gwf-gwf-chd-bd
+  !> @brief gwf-gwf-chd-bd
   !!
   !! Account for flow from an external model into a chd cell
   !<
@@ -960,7 +967,7 @@ contains
     end if
   end subroutine gwf_gwf_chd_bd
 
-  !> @ brief Budget save
+  !> @brief Budget save
   !!
   !! Output individual flows to listing file and binary budget files
   !<
@@ -1152,7 +1159,7 @@ contains
     end do
   end subroutine gwf_gwf_bdsav_model
 
-  !> @ brief Output
+  !> @brief Output
   !!
   !! Write output
   !<
@@ -1223,7 +1230,7 @@ contains
     call this%obs%obs_ot()
   end subroutine gwf_gwf_ot
 
-  !> @ brief Source options
+  !> @brief Source options
   !!
   !! Source the options block
   !<
@@ -1295,8 +1302,7 @@ contains
     ! -- enforce 0 or 1 GNC6_FILENAME entries in option block
     if (filein_fname(gnc_fname, 'GNC6_FILENAME', this%input_mempath, &
                      this%filename)) then
-      this%ingnc = getunit()
-      call openfile(this%ingnc, iout, gnc_fname, 'GNC')
+      this%ingnc = 1
       write (iout, '(4x,a)') &
         'GHOST NODES WILL BE READ FROM ', trim(gnc_fname)
     end if
@@ -1328,7 +1334,7 @@ contains
     end if
   end subroutine source_options
 
-  !> @ brief Read ghost nodes
+  !> @brief Read ghost nodes
   !!
   !! Read and process ghost nodes
   !<
@@ -1353,13 +1359,13 @@ contains
       call store_error('GNC is explicit, but GWF exchange has active newton.')
       call store_error('Add implicit option to GNC or remove NEWTON from '// &
                        'GWF exchange.')
-      call store_error_unit(this%ingnc)
+      call store_error_filename(this%gnc%input_fname)
     end if
     !
     ! -- Perform checks to ensure GNCs match with GWF-GWF nodes
     if (this%nexg /= this%gnc%nexg) then
       call store_error('Number of exchanges does not match number of GNCs')
-      call store_error_unit(this%ingnc)
+      call store_error_filename(this%gnc%input_fname)
     end if
     !
     ! -- Go through each entry and confirm
@@ -1375,14 +1381,11 @@ contains
       end if
     end do
     if (count_errors() > 0) then
-      call store_error_unit(this%ingnc)
+      call store_error_filename(this%gnc%input_fname)
     end if
-    !
-    ! -- close the file
-    close (this%ingnc)
   end subroutine read_gnc
 
-  !> @ brief Read mover
+  !> @brief Read mover
   !!
   !! Read and process movers
   !<
@@ -1413,7 +1416,7 @@ contains
     this%mvr%suppress_fileout = this%is_datacopy
   end subroutine read_mvr
 
-  !> @ brief Rewet
+  !> @brief Rewet
   !!
   !! Check if rewetting should propagate from one model to another
   !<
@@ -1466,7 +1469,7 @@ contains
 
   subroutine calc_cond_sat(this)
     ! -- modules
-    use ConstantsModule, only: LINELENGTH, DZERO, DHALF, DONE, DPIO180
+    use ConstantsModule, only: LINELENGTH, DZERO, DHALF, DONE
     use GwfConductanceUtilsModule, only: condmean, vcond, hcond
     ! -- dummy
     class(GwfExchangeType) :: this !<  GwfExchangeType
@@ -1477,7 +1480,7 @@ contains
     real(DP) :: botn, botm
     real(DP) :: satn, satm
     real(DP) :: thickn, thickm
-    real(DP) :: angle, hyn, hym
+    real(DP) :: hyn, hym
     real(DP) :: csat
     real(DP) :: fawidth
     real(DP), dimension(3) :: vg
@@ -1515,26 +1518,7 @@ contains
       else
         !
         ! -- Calculate horizontal conductance
-        hyn = this%gwfmodel1%npf%k11(n)
-        hym = this%gwfmodel2%npf%k11(m)
-        !
-        ! -- Check for anisotropy in models, and recalculate hyn and hym
-        if (this%ianglex > 0) then
-          angle = this%auxvar(this%ianglex, iexg) * DPIO180
-          vg(1) = abs(cos(angle))
-          vg(2) = abs(sin(angle))
-          vg(3) = DZERO
-          !
-          ! -- anisotropy in model 1
-          if (this%gwfmodel1%npf%ik22 /= 0) then
-            hyn = this%gwfmodel1%npf%hy_eff(n, 0, ihc, vg=vg)
-          end if
-          !
-          ! -- anisotropy in model 2
-          if (this%gwfmodel2%npf%ik22 /= 0) then
-            hym = this%gwfmodel2%npf%hy_eff(m, 0, ihc, vg=vg)
-          end if
-        end if
+        call this%calc_hy_horizontal(iexg, hyn, hym)
         !
         fawidth = this%hwva(iexg)
         csat = hcond(1, 1, 1, 1, 0, ihc, &
@@ -1551,7 +1535,7 @@ contains
     end do
   end subroutine calc_cond_sat
 
-  !> @ brief Calculate the conductance
+  !> @brief Calculate the conductance
   !!
   !! Calculate the conductance based on state
   !<
@@ -1570,7 +1554,6 @@ contains
     real(DP) :: botn, botm
     real(DP) :: satn, satm
     real(DP) :: hyn, hym
-    real(DP) :: angle
     real(DP) :: hn, hm
     real(DP) :: cond
     real(DP) :: fawidth
@@ -1609,26 +1592,7 @@ contains
       else
         !
         ! -- Horizontal Connection
-        hyn = this%gwfmodel1%npf%k11(n)
-        hym = this%gwfmodel2%npf%k11(m)
-        !
-        ! -- Check for anisotropy in models, and recalculate hyn and hym
-        if (this%ianglex > 0) then
-          angle = this%auxvar(this%ianglex, iexg)
-          vg(1) = abs(cos(angle))
-          vg(2) = abs(sin(angle))
-          vg(3) = DZERO
-          !
-          ! -- anisotropy in model 1
-          if (this%gwfmodel1%npf%ik22 /= 0) then
-            hyn = this%gwfmodel1%npf%hy_eff(n, 0, ihc, vg=vg)
-          end if
-          !
-          ! -- anisotropy in model 2
-          if (this%gwfmodel2%npf%ik22 /= 0) then
-            hym = this%gwfmodel2%npf%hy_eff(m, 0, ihc, vg=vg)
-          end if
-        end if
+        call this%calc_hy_horizontal(iexg, hyn, hym)
         !
         fawidth = this%hwva(iexg)
         cond = hcond(ibdn, ibdm, ictn, ictm, this%inewton, &
@@ -1642,7 +1606,41 @@ contains
     end do
   end subroutine condcalc
 
-  !> @ brief Allocate scalars
+  !> @brief Calculate horizontal hydraulic conductivity for an exchange
+  !!
+  !! Use K11, or the effective K in the direction of ANGLDEGX
+  !! for a model with K22.
+  !<
+  subroutine calc_hy_horizontal(this, iexg, hyn, hym)
+    use ConstantsModule, only: DZERO, DPIO180
+    ! -- dummy
+    class(GwfExchangeType) :: this !<  GwfExchangeType
+    integer(I4B), intent(in) :: iexg !< exchange index
+    real(DP), intent(out) :: hyn !< K for the model 1 cell
+    real(DP), intent(out) :: hym !< K for the model 2 cell
+    ! -- local
+    integer(I4B) :: n, m
+    real(DP) :: angle
+    real(DP), dimension(3) :: vg
+    !
+    n = this%nodem1(iexg)
+    m = this%nodem2(iexg)
+    hyn = this%gwfmodel1%npf%k11(n)
+    hym = this%gwfmodel2%npf%k11(m)
+    if (this%ianglex == 0) return
+    angle = this%auxvar(this%ianglex, iexg) * DPIO180
+    vg(1) = abs(cos(angle))
+    vg(2) = abs(sin(angle))
+    vg(3) = DZERO
+    if (this%gwfmodel1%npf%ik22 /= 0) then
+      hyn = this%gwfmodel1%npf%hy_eff(n, 0, 1, vg=vg)
+    end if
+    if (this%gwfmodel2%npf%ik22 /= 0) then
+      hym = this%gwfmodel2%npf%hy_eff(m, 0, 1, vg=vg)
+    end if
+  end subroutine calc_hy_horizontal
+
+  !> @brief Allocate scalars
   !!
   !! Allocate scalar variables
   !<
@@ -1673,7 +1671,7 @@ contains
     this%satomega = DZERO
   end subroutine allocate_scalars
 
-  !> @ brief Deallocate
+  !> @brief Deallocate
   !!
   !! Deallocate memory associated with this object
   !<
@@ -1730,7 +1728,7 @@ contains
     call this%DisConnExchangeType%disconnex_da()
   end subroutine gwf_gwf_da
 
-  !> @ brief Allocate arrays
+  !> @brief Allocate arrays
   !!
   !! Allocate arrays
   !<
@@ -1801,7 +1799,7 @@ contains
     end if
   end subroutine allocate_arrays
 
-  !> @ brief Define observations
+  !> @brief Define observations
   !!
   !! Define the observations associated with this object
   !<
@@ -1817,7 +1815,7 @@ contains
     this%obs%obsData(indx)%ProcessIdPtr => gwf_gwf_process_obsID
   end subroutine gwf_gwf_df_obs
 
-  !> @ brief Read and prepare observations
+  !> @brief Read and prepare observations
   !!
   !! Handle observation exchanges exchange-boundary names.
   !<
@@ -1853,14 +1851,16 @@ contains
         !    Iterate through all boundaries to identify and store
         !    corresponding index(indices) in bound array.
         jfound = .false.
-        do j = 1, this%nexg
-          if (this%boundname(j) == bname) then
-            jfound = .true.
-            obsrv%BndFound = .true.
-            obsrv%CurrentTimeStepEndValue = DZERO
-            call obsrv%AddObsIndex(j)
-          end if
-        end do
+        if (this%inamedbound /= 0) then
+          do j = 1, this%nexg
+            if (this%boundname(j) == bname) then
+              jfound = .true.
+              obsrv%BndFound = .true.
+              obsrv%CurrentTimeStepEndValue = DZERO
+              call obsrv%AddObsIndex(j)
+            end if
+          end do
+        end if
         if (.not. jfound) then
           write (errmsg, 10) trim(bname), trim(obsrv%ObsTypeId), trim(this%name)
           call store_error(errmsg)
@@ -1888,7 +1888,7 @@ contains
     end if
   end subroutine gwf_gwf_rp_obs
 
-  !> @ brief Final processing
+  !> @brief Final processing
   !!
   !! Conduct any final processing
   !<
@@ -1897,7 +1897,7 @@ contains
     class(GwfExchangeType) :: this !<  GwfExchangeType
   end subroutine gwf_gwf_fp
 
-  !> @ brief Calculate flow
+  !> @brief Calculate flow
   !!
   !! Calculate the flow for the specified exchange and node numbers
   !<
@@ -1915,7 +1915,7 @@ contains
     qcalc = this%cond(iexg) * (this%gwfmodel2%x(n2) - this%gwfmodel1%x(n1))
   end function qcalc
 
-  !> @ brief Set symmetric flag
+  !> @brief Set symmetric flag
   !!
   !! Return flag indicating whether or not this exchange will cause the
   !! coefficient matrix to be asymmetric.
@@ -1939,7 +1939,7 @@ contains
   end function gwf_gwf_get_iasym
 
   !> @brief Return true when this exchange provides matrix
-  !! coefficients for solving @param model
+  !! coefficients for solving @p model
   !<
   function gwf_gwf_connects_model(this, model) result(is_connected)
     ! -- dummy
@@ -1970,7 +1970,7 @@ contains
     ! -- return
     logical(LGP) :: use_im !< true when interface model should be used
     ! -- local
-    integer(I4B) :: inbuy_m1
+    integer(I4B) :: inbuy_m1, inbuy_m2
 
     use_im = this%DisConnExchangeType%use_interface_model()
     use_im = use_im .or. (this%ixt3d > 0)
@@ -1980,10 +1980,15 @@ contains
     class is (VirtualGwfModelType)
       inbuy_m1 = m%inbuy%get()
     end select
-    use_im = use_im .or. (inbuy_m1 > 0)
+    inbuy_m2 = 0
+    select type (m => this%v_model2)
+    class is (VirtualGwfModelType)
+      inbuy_m2 = m%inbuy%get()
+    end select
+    use_im = use_im .or. (inbuy_m1 > 0) .or. (inbuy_m2 > 0)
   end function
 
-  !> @ brief Save simulated flow observations
+  !> @brief Save simulated flow observations
   !!
   !! Save the simulated flows for each exchange
   !<
@@ -2028,7 +2033,7 @@ contains
     end if
   end subroutine gwf_gwf_save_simvals
 
-  !> @ brief Obs ID processor
+  !> @brief Obs ID processor
   !!
   !! Process observations for this exchange
   !<
@@ -2067,7 +2072,7 @@ contains
     end if
   end subroutine gwf_gwf_process_obsID
 
-  !> @ brief Cast polymorphic object as exchange
+  !> @brief Cast polymorphic object as exchange
   !!
   !! Cast polymorphic object as exchange
   !<
@@ -2087,7 +2092,7 @@ contains
     end select
   end function CastAsGwfExchange
 
-  !> @ brief Get exchange from list
+  !> @brief Get exchange from list
   !!
   !! Return an exchange from the list for specified index
   !<
